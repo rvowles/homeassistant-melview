@@ -102,6 +102,18 @@
       },
       "reopen_after": {
         "name": "{zone} reopen after"
+      },
+      "fast_for": {
+        "name": "After a change, keep this up for"
+      },
+      "fast_every": {
+        "name": "After a change, check every"
+      },
+      "day_every": {
+        "name": "By day, check every"
+      },
+      "night_every": {
+        "name": "At night, check every"
       }
     },
     "sensor": {
@@ -129,11 +141,20 @@
           "unit_off": "Turned off",
           "manual_hold": "Held off by hand"
         }
+      },
+      "next_check": {
+        "name": "Next check"
       }
     },
     "time": {
       "hold_end": {
         "name": "Manual hold ends at"
+      },
+      "day_start": {
+        "name": "Day checks start at"
+      },
+      "night_start": {
+        "name": "Night checks start at"
       }
     }
   }

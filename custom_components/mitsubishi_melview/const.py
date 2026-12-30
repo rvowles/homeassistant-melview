@@ -23,9 +23,15 @@ API_BASE = "https://api.melview.net/api/"
 API_VERSION = 4
 APP_VERSION = "6.4.1977a"
 
-POLL_INTERVAL = timedelta(seconds=60)
+# Times between readings vary at random by this share, so that installations do not all
+# ask at the same moment.
+POLL_JITTER = 0.1
+# Sensor control reads the unit again before acting on anything older than this.
+FRESH = timedelta(seconds=75)
 # How often sensor control re-checks its timers between state changes.
 CONTROL_INTERVAL = timedelta(seconds=30)
+# Sensor control sends a unit no more than one command in this time, failed or not.
+CONTROL_SPACING = timedelta(seconds=60)
 # After a command, read the unit again this soon.
 CONFIRM_DELAY = 10
 # How long to believe a command we sent over what the cloud still reports.

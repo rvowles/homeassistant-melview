@@ -54,6 +54,7 @@ For a unit called "Ducted" with a zone called "Bedroom":
 | `sensor.ducted_outdoor_temperature` | If the unit reports it |
 | `switch.ducted_manual_hold` | On after a person turns the unit off, see [Manual hold](#manual-hold) |
 | `time.ducted_manual_hold_ends_at` | Time of day the hold ends, 06:00 to start with |
+| `sensor.ducted_next_check` | When the unit is next read, see [How often it checks](#how-often-it-checks) |
 
 With mapped zones there is also:
 
@@ -109,7 +110,8 @@ still shows off, with the attribute `spill_open` set, and the zone counts as ope
 
 When a person turns the unit off, `switch.ducted_manual_hold` turns on and stays on until 06:00.
 It does not matter whether they use Home Assistant, the Wi-Fi Control app or the wall controller,
-though the last two take up to a minute to be noticed.
+though the last two are only noticed at the next check, about every 5 minutes by
+day and 15 at night.
 
 - **It ends early** when the unit is turned on, by anyone or anything, or when you turn the
   switch off.
@@ -278,16 +280,62 @@ This example is for a zone with a temperature sensor. If the zone has none, leav
 
 ## Limits
 
-- It works through the MelView cloud, as the app does, so it needs the internet. The state is read
-  once a minute, so a change made in the app or on the wall can take that long to appear.
+- It works through the MelView cloud, as the app does, so it needs the internet. The state is
+  read every few minutes, so a change made in the app or on the wall takes a while to appear. See
+  [How often it checks](#how-often-it-checks).
 - MelView has no public API. This follows what the app (version 6.4) does, and a change by
   Mitsubishi could break it.
 - After a command, the new value is shown at once. If the unit has not taken it up after 90
   seconds the real value returns, the log says so, and sensor control tries again.
 
+## How often it checks
+
+MelView does not report changes by itself, so the integration has to ask. There are three rates, and
+you can change them for each unit under **Settings > Devices & services > Mitsubishi MelView**: open
+the unit and look under **Configuration**.
+
+| Setting | Starts at |
+|---|---|
+| `number.ducted_after_a_change_check_every` | 1 minute |
+| `number.ducted_after_a_change_keep_this_up_for` | 10 minutes |
+| `number.ducted_by_day_check_every` | 5 minutes |
+| `number.ducted_at_night_check_every` | 15 minutes |
+| `time.ducted_day_checks_start_at` | 07:00 |
+| `time.ducted_night_checks_start_at` | 22:00 |
+
+Each rate can be from 1 to 60 minutes, and a new setting counts at once.
+`sensor.ducted_next_check` shows when the next check is due.
+
+- **A change** is one made from Home Assistant, by you, an automation or sensor control. Those always
+  show at once; the checks after it confirm that the unit did as asked.
+- **Changes made in the app or on the wall** appear, and start a manual hold, at the next check. At
+  night that can take over 15 minutes.
+- **The day and night rates vary by up to 10%**, so that installations do not all ask at once.
+- **Room sensors and the power meter are not affected**, and sensor control reads the unit again
+  before it acts on an old state.
+
+To check right now, run the action `homeassistant.update_entity` on `climate.ducted`.
+
+## Requests to MelView
+
+The integration is built to go easy on MelView's servers. Normally it makes one request for
+each check, and two for each change: the command, and a check about 10 seconds later. The dashboard
+card causes none, and room sensors only do when sensor control has something to change. If something goes wrong, these limits apply to each account:
+
+- **At most 12 requests a minute** over time, after a burst of up to 30. Commands over the limit
+  fail with "too many requests to MelView", so an automation stuck in a loop cannot flood it.
+- **Longer and longer pauses while MelView is failing**: 2 minutes after the second failure in a
+  row, then 4, 8 and at most 10. If MelView itself asks for a longer wait, it gets it, up to an hour.
+  Nothing is sent during a pause, and reloading the integration does not end it. Restarting Home
+  Assistant does.
+- **One command a minute from sensor control** for each unit, whether or not it worked.
+- **A wrong password is tried once**, and then not until you enter it again or the integration
+  is reloaded.
+
 ## If something is wrong
 
-- **Everything is unavailable**: check that the app still reaches the unit.
+- **Everything is unavailable**: check that the app still reaches the unit. After an outage at
+  MelView it can take up to about 15 minutes to come back, see [above](#requests-to-melview).
 - **A zone or the unit does not do what you expect**: look at
   `sensor.ducted_sensor_control_status`, and at the zone switch's attribute
   `shut_by_sensor_control`.

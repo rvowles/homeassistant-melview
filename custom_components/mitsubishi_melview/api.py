@@ -4,21 +4,28 @@ from __future__ import annotations
 
 import asyncio
 import json
-from collections.abc import Mapping
+from collections.abc import AsyncIterator, Mapping
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, field, replace
 from typing import Any
 
 import aiohttp
 
 from .const import API_BASE, API_VERSION, APP_VERSION, ZONE_OFF
+from .throttle import Throttle
 
 TIMEOUT = aiohttp.ClientTimeout(total=20)
 # The service answers 503 (and sometimes 401) when the session cookie is no longer valid.
 SESSION_EXPIRED = {401, 403, 503}
+MAX_REDIRECTS = 2
 
 
 class MelViewError(Exception):
     """The service could not be reached or gave an unusable answer."""
+
+
+class MelViewBusyError(MelViewError):
+    """The request was not made, to spare the service."""
 
 
 class MelViewAuthError(MelViewError):
@@ -170,16 +177,49 @@ class MelViewClient:
     """Talk to MelView as one user. Needs a session with its own cookie jar."""
 
     def __init__(
-        self, session: aiohttp.ClientSession, email: str, password: str
+        self,
+        session: aiohttp.ClientSession,
+        email: str,
+        password: str,
+        throttle: Throttle,
     ) -> None:
         """Set up the client."""
         self._session = session
         self._email = email
         self._password = password
+        self._throttle = throttle
         self._lock = asyncio.Lock()
+        self._rejected = False
+        # What the service last asked for in a Retry-After header, in seconds.
+        self._retry_after = 0.0
 
     async def login(self) -> None:
         """Sign in. The session cookie it returns is kept by the aiohttp session."""
+        async with self._allowed():
+            await self._login()
+
+    @asynccontextmanager
+    async def _allowed(self, command: bool = False) -> AsyncIterator[None]:
+        """Do one exchange at a time, if it may be done now, and note how it went."""
+        async with self._lock:
+            if self._rejected:
+                # Asking again with the same password is useless and could lock the
+                # account. A new password comes with a new client.
+                raise MelViewAuthError("Email address or password not accepted")
+            if refusal := self._throttle.refusal(command=command):
+                raise MelViewBusyError(refusal)
+            self._retry_after = 0.0
+            try:
+                yield
+            except MelViewAuthError:
+                self._rejected = True
+                raise
+            except MelViewError:
+                self._throttle.failed(self._retry_after)
+                raise
+            self._throttle.succeeded()
+
+    async def _login(self) -> None:
         status, data = await self._send(
             "login.aspx",
             {"user": self._email, "pass": self._password, "appversion": APP_VERSION},
@@ -226,19 +266,22 @@ class MelViewClient:
         return data
 
     async def _request(self, path: str, payload: dict[str, Any] | None = None) -> Any:
-        async with self._lock:
+        async with self._allowed(command=bool(payload and "commands" in payload)):
             status, data = await self._send(path, payload)
             if status in SESSION_EXPIRED:
-                await self.login()
+                await self._login()
                 status, data = await self._send(path, payload)
-        if status != 200:
-            raise MelViewError(f"{path} answered HTTP {status}")
-        return data
+            if status != 200:
+                raise MelViewError(f"{path} answered HTTP {status}")
+            return data
 
     async def _send(self, path: str, payload: dict[str, Any] | None) -> tuple[int, Any]:
+        self._throttle.spend()
         try:
             if payload is None:
-                request = self._session.get(API_BASE + path, timeout=TIMEOUT)
+                request = self._session.get(
+                    API_BASE + path, timeout=TIMEOUT, max_redirects=MAX_REDIRECTS
+                )
             else:
                 # The app sends JSON text labelled as a form, so this does too.
                 request = self._session.post(
@@ -248,9 +291,14 @@ class MelViewClient:
                         "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8"
                     },
                     timeout=TIMEOUT,
+                    max_redirects=MAX_REDIRECTS,
                 )
             async with request as response:
                 if response.status != 200:
+                    # The header can also hold a date; that is treated as absent.
+                    self._retry_after = (
+                        _float(response.headers.get("Retry-After")) or 0.0
+                    )
                     return response.status, None
                 return 200, await response.json(content_type=None)
         except (aiohttp.ClientError, TimeoutError, ValueError) as err:

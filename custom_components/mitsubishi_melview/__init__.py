@@ -18,6 +18,7 @@ from homeassistant.helpers.aiohttp_client import async_create_clientsession
 from homeassistant.helpers.storage import Store
 from homeassistant.helpers.typing import ConfigType
 from homeassistant.loader import async_get_integration
+from homeassistant.util.hass_dict import HassKey
 
 from .api import MelViewAuthError, MelViewClient, MelViewError
 from .automations import async_watch_automations
@@ -32,8 +33,10 @@ from .const import (
 )
 from .controller import SensorControl, UnitSettings
 from .coordinator import UnitCoordinator
+from .throttle import Throttle
 
 SAVE_DELAY = 5
+THROTTLES: HassKey[dict[str, Throttle]] = HassKey(f"{DOMAIN}_throttles")
 
 CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
 
@@ -53,6 +56,17 @@ def _store(hass: HomeAssistant, entry: MelViewConfigEntry) -> Store[dict[str, An
     return Store(hass, 1, f"{DOMAIN}.{entry.entry_id}")
 
 
+@callback
+def async_create_client(
+    hass: HomeAssistant, email: str, password: str
+) -> MelViewClient:
+    """Return a client with a session of its own, because that holds the login cookie."""
+    # Kept outside the entry, so that reloading does not start the limits afresh.
+    throttles = hass.data.setdefault(THROTTLES, {})
+    throttle = throttles.setdefault(email.lower(), Throttle())
+    return MelViewClient(async_create_clientsession(hass), email, password, throttle)
+
+
 async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
     """Set up what all accounts share."""
     async_watch_automations(hass)
@@ -68,11 +82,8 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
 
 async def async_setup_entry(hass: HomeAssistant, entry: MelViewConfigEntry) -> bool:
     """Sign in and set up every unit on the account."""
-    # A session of its own, because it holds the login cookie.
-    client = MelViewClient(
-        async_create_clientsession(hass),
-        entry.data[CONF_EMAIL],
-        entry.data[CONF_PASSWORD],
+    client = async_create_client(
+        hass, entry.data[CONF_EMAIL], entry.data[CONF_PASSWORD]
     )
     try:
         await client.login()
@@ -95,7 +106,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: MelViewConfigEntry) -> b
         store.async_delay_save(_data, SAVE_DELAY)
 
     for info in infos:
-        coordinator = UnitCoordinator(hass, entry, client, info)
+        settings = UnitSettings.load(saved.get(info.id))
+        coordinator = UnitCoordinator(hass, entry, client, info, settings)
         await coordinator.async_config_entry_first_refresh()
         entry.async_on_unload(coordinator.cancel_confirm)
         mapping = entry.options.get(CONF_UNITS, {}).get(info.id, {})
@@ -103,7 +115,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: MelViewConfigEntry) -> b
             SensorControl(
                 hass,
                 coordinator,
-                UnitSettings.load(saved.get(info.id)),
+                settings,
                 {int(z): s for z, s in mapping.get(CONF_ZONES, {}).items()},
                 mapping.get(CONF_POWER_SENSOR),
                 _save,

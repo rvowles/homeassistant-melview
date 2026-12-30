@@ -41,6 +41,7 @@ from homeassistant.util.unit_conversion import TemperatureConverter
 
 from .const import (
     CONTROL_INTERVAL,
+    CONTROL_SPACING,
     MIN_HOLD,
     MODE_AUTO,
     MODE_COOL,
@@ -81,6 +82,13 @@ class UnitSettings:
     hold_until: str | None = None
     # Time of day a manual hold ends.
     hold_end: str = "06:00:00"
+    # Minutes between readings: for fast_for minutes after a command, by day and at night.
+    fast_every: float = 1
+    fast_for: float = 10
+    day_every: float = 5
+    night_every: float = 15
+    day_start: str = "07:00:00"
+    night_start: str = "22:00:00"
     zones: dict[int, ZoneSettings] = field(default_factory=dict)
 
     @classmethod
@@ -131,6 +139,7 @@ class SensorControl:
         self._since: dict[str, datetime] = {}
         self._lock = asyncio.Lock()
         self._cancel_hold_end: CALLBACK_TYPE | None = None
+        self._last_sent: datetime | None = None
         for zone_id in self.sensors:
             settings.zones.setdefault(zone_id, ZoneSettings())
 
@@ -246,6 +255,13 @@ class SensorControl:
         self.async_changed()
 
     @callback
+    def async_set_period_start(self, key: str, start: time) -> None:
+        """Change when the day or the night rate of reading the unit starts."""
+        setattr(self.settings, key, start.isoformat())
+        self.coordinator.async_replan()
+        self.async_changed()
+
+    @callback
     def async_set_hold_end(self, end: time) -> None:
         """Change the time of day holds end, including one that is on now."""
         self.settings.hold_end = end.isoformat()
@@ -322,7 +338,8 @@ class SensorControl:
         async with self._lock:
             before = self.settings.as_dict()
             try:
-                await self._evaluate()
+                if await self._evaluate():
+                    await self._evaluate()
             except HomeAssistantError as err:
                 # The timers still stand, so the next run tries again.
                 _LOGGER.warning("Sensor control: %s", err)
@@ -332,7 +349,8 @@ class SensorControl:
                 # Still locked, so this only updates the entities.
                 self.coordinator.async_update_listeners()
 
-    async def _evaluate(self) -> None:
+    async def _evaluate(self) -> bool:
+        """Do what is due. Return True if the unit was read again first instead."""
         settings = self.settings
         state = self.coordinator.data
         if (
@@ -341,7 +359,7 @@ class SensorControl:
             or not state.online
         ):
             self._since.clear()
-            return
+            return False
 
         # Something held that is now seen running was started by somebody else.
         if state.power and not self.coordinator.is_pending("PW"):
@@ -382,6 +400,10 @@ class SensorControl:
                 commands.get(f"Z{z}", self._is_open(z)) for z in self.sensors
             )
             stop = self._lasted("off", not any_open and not waiting, settings.off_after)
+            if not (commands or stop) or not self._may_send():
+                return False
+            if await self._read_again():
+                return True
             # Noted before sending: if the answer gets lost the unit may still have
             # acted. If it has not, it is seen to be on and this is undone.
             for zone_id in shut:
@@ -391,15 +413,47 @@ class SensorControl:
                 settings.held = True
                 settings.seen_on = False
                 settings.off_since = dt_util.utcnow().isoformat()
-            if commands:
-                await self.coordinator.async_send(commands)
+            await self.coordinator.async_send(commands)
         else:
             self._since.pop("off", None)
-            if settings.held and wanted and self._rested() and not self.hold_active:
+            if (
+                settings.held
+                and wanted
+                and self._rested()
+                and not self.hold_active
+                and self._may_send()
+            ):
+                if await self._read_again():
+                    return True
                 # "held" is cleared once the unit and zones are seen to be on.
                 await self.coordinator.async_send(
                     {"PW": 1} | {f"Z{z}": 1 for z in wanted}
                 )
+
+        return False
+
+    async def _read_again(self) -> bool:
+        """Read the unit again if what is known is old.
+
+        Somebody may have used the wall controller since, and acting on the old state
+        could undo that, or take a unit they turned off for one stopped here.
+        """
+        if self.coordinator.is_fresh:
+            return False
+        self._last_sent = None
+        await self.coordinator.async_refresh()
+        return True
+
+    def _may_send(self) -> bool:
+        """Whether a command may go out now. If so, it counts as sent.
+
+        Without this a command that fails would be retried at every sensor change.
+        """
+        now = dt_util.utcnow()
+        if self._last_sent and now - self._last_sent < CONTROL_SPACING:
+            return False
+        self._last_sent = now
+        return True
 
     def _is_open(self, zone_id: int) -> bool:
         zone = self.coordinator.data.zones.get(zone_id)

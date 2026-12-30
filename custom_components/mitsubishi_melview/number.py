@@ -27,17 +27,25 @@ class SettingDescription(NumberEntityDescription):
     mode: NumberMode | None = NumberMode.BOX
 
 
-def _minutes(key: str) -> SettingDescription:
+def _minutes(
+    key: str, low: float = 0, high: float = 240, step: float = 1
+) -> SettingDescription:
     return SettingDescription(
         key=key,
         translation_key=key,
         native_unit_of_measurement=UnitOfTime.MINUTES,
-        native_min_value=0,
-        native_max_value=240,
-        native_step=1,
+        native_min_value=low,
+        native_max_value=high,
+        native_step=step,
     )
 
 
+CHECK_SETTINGS = (
+    _minutes("fast_every", 1, 60),
+    _minutes("fast_for", 0, 60),
+    _minutes("day_every", 1, 60),
+    _minutes("night_every", 1, 60),
+)
 UNIT_SETTINGS = (_minutes("off_after"), _minutes("min_off"))
 ZONE_SETTINGS = (
     SettingDescription(
@@ -72,6 +80,7 @@ async def async_setup_entry(
     """Add settings for the units and zones that have sensors."""
     entities: list[SettingNumber] = []
     for control in entry.runtime_data.controls:
+        entities += [CheckNumber(control, d) for d in CHECK_SETTINGS]
         if control.sensors:
             entities += [SettingNumber(control, d) for d in UNIT_SETTINGS]
         entities += [
@@ -110,4 +119,14 @@ class SettingNumber(SettingEntity, NumberEntity):
     async def async_set_native_value(self, value: float) -> None:
         """Change the setting."""
         setattr(self._settings, self.entity_description.key, value)
+        self.control.async_changed()
+
+
+class CheckNumber(SettingNumber):
+    """A setting for how often the unit is read."""
+
+    async def async_set_native_value(self, value: float) -> None:
+        """Change the setting and plan the next check by it."""
+        setattr(self._settings, self.entity_description.key, value)
+        self.coordinator.async_replan()
         self.control.async_changed()

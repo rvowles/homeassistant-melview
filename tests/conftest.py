@@ -2,9 +2,10 @@
 
 import asyncio
 import json
-from datetime import timedelta
+from datetime import datetime, timedelta
 
 import pytest
+from homeassistant.util import dt as dt_util
 from pytest_homeassistant_custom_component.common import (
     MockConfigEntry,
     async_fire_time_changed,
@@ -30,6 +31,12 @@ OPTIONS = {
 @pytest.fixture(autouse=True)
 def _custom_integrations(enable_custom_integrations):
     """Let Home Assistant load the integration."""
+
+
+@pytest.fixture(autouse=True)
+def afternoon(hass, freezer):
+    """Start at 14:00 local time, before anything is set up."""
+    freezer.move_to(datetime(2026, 4, 13, 14, tzinfo=dt_util.get_default_time_zone()))
 
 
 @pytest.fixture

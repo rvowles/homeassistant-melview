@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass
+from datetime import datetime
 
 from homeassistant.components.sensor import (
     SensorDeviceClass,
@@ -14,6 +15,7 @@ from homeassistant.components.sensor import (
 from homeassistant.const import (
     ATTR_UNIT_OF_MEASUREMENT,
     PERCENTAGE,
+    EntityCategory,
     UnitOfPower,
     UnitOfTemperature,
 )
@@ -26,7 +28,7 @@ from homeassistant.util.unit_conversion import PowerConverter
 from . import MelViewConfigEntry
 from .const import FAN_STAGES, ZONE_OFF
 from .controller import SensorControl, Status
-from .entity import MelViewEntity
+from .entity import MelViewEntity, SettingEntity
 
 
 def _fan_speed(control: SensorControl) -> int | None:
@@ -110,6 +112,7 @@ async def async_setup_entry(
     entities: list[SensorEntity] = []
     for control in entry.runtime_data.controls:
         entities += [MelViewSensor(control, d) for d in SENSORS if d.exists(control)]
+        entities.append(NextCheckSensor(control))
         if control.power_sensor:
             entities.append(PowerSensor(control, control.power_sensor))
     async_add_entities(entities)
@@ -131,6 +134,23 @@ class MelViewSensor(MelViewEntity, SensorEntity):
     def native_value(self) -> float | str | None:
         """The current value."""
         return self.entity_description.value(self.control)
+
+
+class NextCheckSensor(SettingEntity, SensorEntity):
+    """When MelView will next be asked about the unit."""
+
+    _attr_translation_key = "next_check"
+    _attr_device_class = SensorDeviceClass.TIMESTAMP
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
+
+    def __init__(self, control: SensorControl) -> None:
+        """Set up the sensor."""
+        super().__init__(control, "next_check")
+
+    @property
+    def native_value(self) -> datetime | None:
+        """The time of the next check."""
+        return self.coordinator.next_check
 
 
 class PowerSensor(MelViewEntity, SensorEntity):

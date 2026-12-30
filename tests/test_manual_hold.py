@@ -3,7 +3,7 @@
 The unit starts out running, at 2 in the afternoon.
 """
 
-from datetime import datetime, timedelta
+from datetime import timedelta
 from pathlib import Path
 
 import pytest
@@ -25,12 +25,6 @@ STARTED = "input_boolean.solar_started"
 BLUEPRINT = (
     Path(__file__).parents[1] / "blueprints/automation/mitsubishi_melview/solar.yaml"
 )
-
-
-@pytest.fixture(autouse=True)
-def afternoon(hass, freezer):
-    """Start at 14:00 local time, before anything is set up."""
-    freezer.move_to(datetime(2026, 4, 13, 14, tzinfo=dt_util.get_default_time_zone()))
 
 
 def hold(hass) -> str:
@@ -64,7 +58,7 @@ async def test_off_by_a_person_holds_until_morning(hass, freezer, unit) -> None:
 
 async def test_off_at_the_wall_holds(hass, cloud, unit, wait) -> None:
     cloud.state["power"] = 0
-    await wait(1.5)
+    await wait(6)
     assert hold(hass) == "on"
     assert hass.states.get(STATUS).state == "manual_hold"
 
@@ -82,9 +76,11 @@ async def test_turning_on_ends_the_hold(hass, cloud, unit, wait) -> None:
 
 async def test_losing_the_unit_is_not_turning_it_off(hass, cloud, unit, wait) -> None:
     cloud.state |= {"fault": "COMM", "power": 0}
-    await wait(3)
+    await wait(6)
+    assert hass.states.get(CLIMATE).state == "unavailable"
     cloud.state |= {"fault": "", "power": 1}
-    await wait(3)
+    await wait(6)
+    assert hass.states.get(CLIMATE).state == "cool"
     assert hold(hass) == "off"
 
 

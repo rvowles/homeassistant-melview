@@ -16,7 +16,6 @@ from homeassistant.config_entries import (
 )
 from homeassistant.const import CONF_EMAIL, CONF_PASSWORD, Platform
 from homeassistant.core import callback
-from homeassistant.helpers.aiohttp_client import async_create_clientsession
 from homeassistant.helpers.selector import (
     EntitySelector,
     EntitySelectorConfig,
@@ -28,8 +27,8 @@ from homeassistant.helpers.selector import (
     TextSelectorType,
 )
 
-from . import MelViewConfigEntry
-from .api import MelViewAuthError, MelViewClient, MelViewError, UnitInfo
+from . import MelViewConfigEntry, async_create_client
+from .api import MelViewAuthError, MelViewError, UnitInfo
 from .const import CONF_POWER_SENSOR, CONF_UNITS, CONF_ZONES, DOMAIN
 
 _LOGGER = logging.getLogger(__name__)
@@ -56,7 +55,7 @@ class MelViewConfigFlow(ConfigFlow, domain=DOMAIN):
         return MelViewOptionsFlow()
 
     async def _login_error(self, email: str, password: str) -> str | None:
-        client = MelViewClient(async_create_clientsession(self.hass), email, password)
+        client = async_create_client(self.hass, email, password)
         try:
             await client.login()
         except MelViewAuthError:

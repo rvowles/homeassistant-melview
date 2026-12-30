@@ -19,6 +19,10 @@ class FakeMelView:
         self.password = PASSWORD
         self.signed_in = False
         self.logins = 0
+        # Every request made, and what to answer instead of working normally:
+        # path -> HTTP status, or "commands" for only those that change something.
+        self.requests: list[str] = []
+        self.broken: dict[str, int] = {}
         self.commands: list[str] = []
         # When true the cloud echoes a command but the unit never acts on it.
         self.ignore_commands = False
@@ -39,6 +43,10 @@ class FakeMelView:
 
     def handle(self, path: str, body: dict[str, Any] | None) -> tuple[int, Any]:
         """Answer one request with (HTTP status, JSON)."""
+        self.requests.append(path)
+        kind = "commands" if body and body.get("commands") else path
+        if kind in self.broken:
+            return self.broken[kind], None
         if path == "login.aspx":
             self.logins += 1
             good = body["user"] == EMAIL and body["pass"] == self.password

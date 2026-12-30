@@ -36,6 +36,18 @@
       },
       "margin": {
         "default": "mdi:thermometer-lines"
+      },
+      "fast_for": {
+        "default": "mdi:cloud-refresh-outline"
+      },
+      "fast_every": {
+        "default": "mdi:cloud-refresh-outline"
+      },
+      "day_every": {
+        "default": "mdi:cloud-refresh-outline"
+      },
+      "night_every": {
+        "default": "mdi:cloud-refresh-outline"
       }
     },
     "sensor": {
@@ -47,11 +59,20 @@
       },
       "control_status": {
         "default": "mdi:home-thermometer"
+      },
+      "next_check": {
+        "default": "mdi:cloud-clock-outline"
       }
     },
     "time": {
       "hold_end": {
         "default": "mdi:clock-end"
+      },
+      "day_start": {
+        "default": "mdi:weather-sunny"
+      },
+      "night_start": {
+        "default": "mdi:weather-night"
       }
     }
   }

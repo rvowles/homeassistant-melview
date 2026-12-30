@@ -118,9 +118,16 @@ async def test_unmapping_removes_entities(hass, unit) -> None:
     }
     assert left == {
         "7_climate",
+        "7_day_every",
+        "7_day_start",
         "7_fan_speed",
+        "7_fast_every",
+        "7_fast_for",
         "7_hold_end",
         "7_manual_hold",
+        "7_next_check",
+        "7_night_every",
+        "7_night_start",
         "7_open_zones",
         "7_outdoor_temperature",
         "7_room_temperature",

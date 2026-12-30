@@ -48,6 +48,15 @@ views:
               - number.ducted_turn_off_after_all_zones_shut_for
               - number.ducted_minimum_off_time
               - time.ducted_manual_hold_ends_at
+              - type: section
+                label: Checking MelView
+              - sensor.ducted_next_check
+              - number.ducted_after_a_change_check_every
+              - number.ducted_after_a_change_keep_this_up_for
+              - number.ducted_by_day_check_every
+              - number.ducted_at_night_check_every
+              - time.ducted_day_checks_start_at
+              - time.ducted_night_checks_start_at
 
       - type: grid
         column_span: 2
