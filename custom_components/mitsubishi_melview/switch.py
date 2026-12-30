@@ -22,6 +22,7 @@ async def async_setup_entry(
     entities: list[SwitchEntity] = []
     for control in entry.runtime_data.controls:
         entities += [ZoneSwitch(control, z) for z in control.coordinator.info.zones]
+        entities.append(ManualHoldSwitch(control))
         if control.sensors:
             entities.append(UnitControlSwitch(control))
         entities += [ZoneControlSwitch(control, z) for z in control.sensors]
@@ -67,6 +68,34 @@ class ZoneSwitch(MelViewEntity, SwitchEntity):
     async def async_turn_off(self, **kwargs: Any) -> None:
         """Shut the zone."""
         await self.control.async_user_command({f"Z{self._zone_id}": 0})
+
+
+class ManualHoldSwitch(SettingEntity, SwitchEntity):
+    """On while the unit is to stay off because a person turned it off."""
+
+    _attr_translation_key = "manual_hold"
+
+    def __init__(self, control: SensorControl) -> None:
+        """Set up the switch."""
+        super().__init__(control, "manual_hold")
+
+    @property
+    def is_on(self) -> bool:
+        """Whether there is a hold."""
+        return self.control.hold_active
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        """When the hold ends."""
+        return {"until": self.control.hold_until}
+
+    async def async_turn_on(self, **kwargs: Any) -> None:
+        """Turn the unit off and keep it off."""
+        await self.control.async_hold()
+
+    async def async_turn_off(self, **kwargs: Any) -> None:
+        """Let automations start the unit again."""
+        self.control.async_release_hold()
 
 
 class UnitControlSwitch(SettingEntity, SwitchEntity):

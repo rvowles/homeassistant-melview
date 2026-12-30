@@ -7,7 +7,9 @@ A Home Assistant integration for Mitsubishi Electric air conditioners that use t
 - a switch for each zone;
 - a dashboard card that shows the unit's power, fan speed and zones on one chart;
 - **sensor control**: temperature sensors in the rooms open and shut their zones, turn the
-  unit off when all of those zones are shut, and turn it back on when a room needs it.
+  unit off when all of those zones are shut, and turn it back on when a room needs it;
+- a **manual hold**, so that automations do not turn the unit back on after somebody turned it off;
+- a ready-made automation that runs the unit on spare solar power.
 
 Units reported as Lossnay ventilation or hot water are left out.
 
@@ -50,13 +52,15 @@ For a unit called "Ducted" with a zone called "Bedroom":
 | `sensor.ducted_open_zones` | How many zones are getting air, 0 when off |
 | `sensor.ducted_room_temperature` | The unit's own temperature reading |
 | `sensor.ducted_outdoor_temperature` | If the unit reports it |
+| `switch.ducted_manual_hold` | On after a person turns the unit off, see [Manual hold](#manual-hold) |
+| `time.ducted_manual_hold_ends_at` | Time of day the hold ends, 06:00 to start with |
 
 With mapped zones there is also:
 
 | Entity | What it is | Starts at |
 |---|---|---|
 | `switch.ducted_sensor_control` | Sensor control for the whole unit | on |
-| `sensor.ducted_sensor_control_status` | Running, standby, turned off or disabled | |
+| `sensor.ducted_sensor_control_status` | Running, standby, held off by hand, turned off or disabled | |
 | `number.ducted_bedroom_threshold` | Temperature at which the zone has had enough | 22 °C |
 | `number.ducted_bedroom_restart_margin` | How far past the threshold before it reopens | 1 °C |
 | `number.ducted_bedroom_shut_after` | Minutes at the threshold before it shuts | 5 |
@@ -85,7 +89,8 @@ Things worth knowing:
   restarts the unit if it stopped it.
 - **To have it look after something that is off now**, turn its sensor control switch off and
   on again. The zone's switch covers the zone; the unit's switch covers the unit.
-- **To keep the unit off while it is on standby**, turn off `switch.ducted_sensor_control`.
+- **To keep the unit off while it is on standby**, turn it off in Home Assistant or turn on
+  `switch.ducted_manual_hold`.
   Turning the unit off in the Wi-Fi Control app does nothing then, as it is already off.
 - **Only mapped zones count.** When they are all shut the unit turns off even if a zone without
   a sensor is open. Give every zone you care about a sensor.
@@ -99,6 +104,68 @@ Things worth knowing:
 If the unit has a spill zone, it opens that zone itself when all others are shut. The switch then
 still shows off, with the attribute `spill_open` set, and the zone counts as open in
 `sensor.ducted_open_zones`.
+
+## Manual hold
+
+When a person turns the unit off, `switch.ducted_manual_hold` turns on and stays on until 06:00.
+It does not matter whether they use Home Assistant, the Wi-Fi Control app or the wall controller,
+though the last two take up to a minute to be noticed.
+
+- **It ends early** when the unit is turned on, by anyone or anything, or when you turn the
+  switch off.
+- **You can start one yourself** by turning the switch on. That also turns the unit off.
+- **To end it at another time of day**, change `time.ducted_manual_hold_ends_at`. A hold always
+  lasts at least an hour, so one that starts shortly before that time runs on to the next day.
+- **Automations do not start a hold** when they turn the unit off, and neither does sensor
+  control. Rules in the Wi-Fi Control app do, as they look the same as a person using it.
+- **When it ends, the unit stays off** until a person or an automation turns it on.
+
+**Your own automations have to check it.** The hold does not block a command to turn the unit on,
+because that is also how a person ends it. Add this condition to every automation that starts the
+unit:
+
+```yaml
+conditions:
+  - condition: state
+    entity_id: switch.ducted_manual_hold
+    state: "off"
+```
+
+## Run it on spare solar power
+
+[solar.yaml](blueprints/automation/mitsubishi_melview/solar.yaml) is a blueprint: an automation
+you fill in on a form. It turns the unit on when a room is hot and there is spare solar power, and
+off when the sun goes. It respects the manual hold.
+
+You need a sensor for **spare power** in W, above 0 while you export and below 0 while you import.
+If your meter counts the other way round, make a template sensor under **Settings > Devices &
+services > Helpers** with the device class *Power*, the unit W and this template:
+
+```jinja
+{{ -(states('sensor.grid_power') | float) }}
+```
+
+1. Copy the folder `blueprints/automation/mitsubishi_melview` into `blueprints/automation` beside
+   your `configuration.yaml`.
+2. Create a **Toggle** helper, for instance "Solar started the aircon". The automation uses it to
+   remember that it started the unit.
+3. Go to **Settings > Automations & scenes > Blueprints**. If **Air conditioner on spare solar
+   power** is not there, restart Home Assistant. Select it and fill in the form.
+
+| Setting | Starts at | What it does |
+|---|---|---|
+| Turn on above | 24 °C | How hot the room must be |
+| Spare power to turn on | 2000 W for 10 minutes | Set it to about what the unit uses |
+| Spare power to turn off | -300 W for 15 minutes | Shorter clouds change nothing |
+| Run for at least | 30 minutes | Even if the sun goes |
+| Mode, Set the unit to | Cool, 21 °C | How the unit is started |
+
+- **It turns off only what it started.** If a person turned the unit on, it is left running.
+- **To keep the unit running after the sun has gone**, turn the toggle helper off.
+- **It does not stop when the room is cool.** The unit's own thermostat or sensor control does
+  that.
+- **With sensor control**, rooms still open and shut their zones. If they pause the unit, it only
+  restarts while there is sun.
 
 ## Graph zones and fan against power
 

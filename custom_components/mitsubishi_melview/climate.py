@@ -13,6 +13,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
 from . import MelViewConfigEntry
+from .automations import is_automation
 from .const import (
     FAN_AUTO,
     FAN_STAGES,
@@ -114,6 +115,13 @@ class MelViewClimate(MelViewEntity, ClimateEntity):
         """Fan speed the unit is set to."""
         return self._fans.get(self.coordinator.data.fan)
 
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        """What sensor control is doing, for automations that stop the unit."""
+        if not self.control.sensors:
+            return {}
+        return {"sensor_control": self.control.status.value}
+
     async def async_set_hvac_mode(self, hvac_mode: HVACMode) -> None:
         """Change mode, turning the unit on or off as needed."""
         if hvac_mode == HVACMode.OFF:
@@ -129,7 +137,9 @@ class MelViewClimate(MelViewEntity, ClimateEntity):
 
     async def async_turn_off(self) -> None:
         """Turn off."""
-        await self.control.async_user_command({"PW": 0})
+        await self.control.async_user_command(
+            {"PW": 0}, by_person=not is_automation(self.hass, self._context)
+        )
 
     async def async_set_temperature(self, **kwargs: Any) -> None:
         """Set the temperature, and the mode if one is given."""

@@ -20,6 +20,7 @@ from homeassistant.helpers.typing import ConfigType
 from homeassistant.loader import async_get_integration
 
 from .api import MelViewAuthError, MelViewClient, MelViewError
+from .automations import async_watch_automations
 from .const import (
     CARD_FILE,
     CARD_URL,
@@ -53,7 +54,8 @@ def _store(hass: HomeAssistant, entry: MelViewConfigEntry) -> Store[dict[str, An
 
 
 async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
-    """Offer the dashboard card to every dashboard."""
+    """Set up what all accounts share."""
+    async_watch_automations(hass)
     path = Path(__file__).parent / "www" / CARD_FILE
     await hass.http.async_register_static_paths(
         [StaticPathConfig(CARD_URL, str(path), True)]

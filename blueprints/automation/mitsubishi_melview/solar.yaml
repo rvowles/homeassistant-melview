@@ -1,0 +1,221 @@
+blueprint:
+  name: Air conditioner on spare solar power
+  description: >
+    Turns a MelView air conditioner on when a room is hot and there is enough spare solar
+    power, and off again when there is not. It leaves the unit alone while its Manual hold
+    is on, and only turns off what it turned on itself.
+
+
+    Create a toggle helper first, under Settings > Devices & services > Helpers.
+  domain: automation
+  homeassistant:
+    min_version: 2024.10.0
+  input:
+    climate:
+      name: Air conditioner
+      selector:
+        entity:
+          filter:
+            - integration: mitsubishi_melview
+              domain: climate
+    hold:
+      name: Manual hold
+      description: The Manual hold switch of the same air conditioner.
+      selector:
+        entity:
+          filter:
+            - integration: mitsubishi_melview
+              domain: switch
+    started:
+      name: Toggle helper
+      description: >
+        Remembers that this automation started the unit. Turn it off by hand to let the
+        unit run on after the sun has gone.
+      selector:
+        entity:
+          filter:
+            - domain: input_boolean
+    room:
+      name: Room temperature
+      selector:
+        entity:
+          filter:
+            - domain: sensor
+              device_class: temperature
+    spare:
+      name: Spare power
+      description: >
+        A sensor in W that is above 0 while you export to the grid and below 0 while you
+        import.
+      selector:
+        entity:
+          filter:
+            - domain: sensor
+              device_class: power
+    hot:
+      name: Turn on above
+      default: 24
+      selector:
+        number: { min: 10, max: 40, step: 0.5, unit_of_measurement: "°C", mode: box }
+    enough:
+      name: Spare power to turn on
+      description: Set this to about what the air conditioner uses, or it will import.
+      default: 2000
+      selector:
+        number: { min: 0, max: 20000, step: 50, unit_of_measurement: W, mode: box }
+    enough_for:
+      name: For this long
+      default: 10
+      selector:
+        number: { min: 0, max: 120, unit_of_measurement: min, mode: box }
+    short:
+      name: Spare power to turn off
+      description: Below 0 allows some import. -300 means importing more than 300 W.
+      default: -300
+      selector:
+        number: { min: -20000, max: 20000, step: 50, unit_of_measurement: W, mode: box }
+    short_for:
+      name: For this long
+      description: Clouds shorter than this change nothing.
+      default: 15
+      selector:
+        number: { min: 0, max: 120, unit_of_measurement: min, mode: box }
+    min_run:
+      name: Run for at least
+      default: 30
+      selector:
+        number: { min: 0, max: 240, unit_of_measurement: min, mode: box }
+    mode:
+      name: Mode
+      default: cool
+      selector:
+        select:
+          options: [cool, heat_cool, dry]
+    temperature:
+      name: Set the unit to
+      default: 21
+      selector:
+        number: { min: 16, max: 31, step: 0.5, unit_of_measurement: "°C", mode: box }
+
+# Each run checks everything again before it acts, so runs may overlap.
+mode: parallel
+max: 10
+max_exceeded: silent
+
+variables:
+  climate: !input climate
+  started: !input started
+  spare: !input spare
+  short: !input short
+  short_for: !input short_for
+  min_run: !input min_run
+
+triggers:
+  - trigger: numeric_state
+    entity_id: !input spare
+    above: !input enough
+    for: { minutes: !input enough_for }
+    id: start
+  - trigger: numeric_state
+    entity_id: !input room
+    above: !input hot
+    for: { minutes: 5 }
+    id: start
+  # The hold ended, by itself or by hand.
+  - trigger: state
+    entity_id: !input hold
+    from: "on"
+    to: "off"
+    id: start
+
+  - trigger: numeric_state
+    entity_id: !input spare
+    below: !input short
+    for: { minutes: !input short_for }
+    id: stop
+  - trigger: state
+    entity_id: !input spare
+    to: unavailable
+    for: { minutes: !input short_for }
+    id: stop
+  # A restart forgets how long the sun has been gone, so look again after a while.
+  - trigger: homeassistant
+    event: start
+    id: restarted
+
+  # Off, but not only paused by sensor control: the unit is no longer ours.
+  - trigger: state
+    entity_id: !input climate
+    to: "off"
+    for: { seconds: 5 }
+    id: "off"
+  - trigger: state
+    entity_id: !input climate
+    attribute: sensor_control
+    from: standby
+    for: { seconds: 5 }
+    id: "off"
+
+actions:
+  - choose:
+      - conditions:
+          - condition: trigger
+            id: start
+          - condition: state
+            entity_id: !input hold
+            state: "off"
+          - condition: state
+            entity_id: !input climate
+            state: "off"
+          - condition: state
+            entity_id: !input started
+            state: "off"
+          - condition: numeric_state
+            entity_id: !input room
+            above: !input hot
+          - condition: numeric_state
+            entity_id: !input spare
+            above: !input enough
+        sequence:
+          - action: climate.set_temperature
+            target: { entity_id: !input climate }
+            data:
+              hvac_mode: !input mode
+              temperature: !input temperature
+          - action: input_boolean.turn_on
+            target: { entity_id: !input started }
+
+      - conditions:
+          - condition: trigger
+            id: [stop, restarted]
+          - condition: state
+            entity_id: !input started
+            state: "on"
+        sequence:
+          - variables:
+              ran: "{{ (now() - states[started].last_changed).total_seconds() }}"
+              look_again: "{{ short_for * 60 if trigger.id == 'restarted' else 0 }}"
+          - delay:
+              seconds: "{{ [min_run * 60 - ran, look_again, 0] | max | int }}"
+          - condition: state
+            entity_id: !input started
+            state: "on"
+          # A meter with no reading counts as no sun.
+          - condition: template
+            value_template: "{{ states(spare) | float(-99999) < short }}"
+          - action: climate.turn_off
+            target: { entity_id: !input climate }
+          - action: input_boolean.turn_off
+            target: { entity_id: !input started }
+
+      - conditions:
+          - condition: trigger
+            id: "off"
+          - condition: state
+            entity_id: !input climate
+            state: "off"
+          - condition: template
+            value_template: "{{ state_attr(climate, 'sensor_control') != 'standby' }}"
+        sequence:
+          - action: input_boolean.turn_off
+            target: { entity_id: !input started }

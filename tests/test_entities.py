@@ -11,6 +11,7 @@ from custom_components.mitsubishi_melview.diagnostics import (
     async_get_config_entry_diagnostics,
 )
 
+from .conftest import settle
 from .fake_melview import EMAIL, PASSWORD
 
 CLIMATE = "climate.kwong_pastry"
@@ -20,7 +21,7 @@ async def call(hass, domain, service, entity_id, **data):
     await hass.services.async_call(
         domain, service, {"entity_id": entity_id, **data}, blocking=True
     )
-    await hass.async_block_till_done()
+    await settle(hass)
 
 
 async def test_climate_shows_the_unit(hass, unit) -> None:
@@ -118,6 +119,8 @@ async def test_unmapping_removes_entities(hass, unit) -> None:
     assert left == {
         "7_climate",
         "7_fan_speed",
+        "7_hold_end",
+        "7_manual_hold",
         "7_open_zones",
         "7_outdoor_temperature",
         "7_room_temperature",

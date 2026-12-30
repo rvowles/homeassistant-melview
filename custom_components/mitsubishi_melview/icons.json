@@ -13,6 +13,12 @@
       },
       "zone_control": {
         "default": "mdi:home-thermometer-outline"
+      },
+      "manual_hold": {
+        "default": "mdi:hand-back-right-off",
+        "state": {
+          "on": "mdi:hand-back-right"
+        }
       }
     },
     "number": {
@@ -41,6 +47,11 @@
       },
       "control_status": {
         "default": "mdi:home-thermometer"
+      }
+    },
+    "time": {
+      "hold_end": {
+        "default": "mdi:clock-end"
       }
     }
   }

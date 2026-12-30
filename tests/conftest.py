@@ -1,9 +1,14 @@
 """Shared fixtures."""
 
+import asyncio
 import json
+from datetime import timedelta
 
 import pytest
-from pytest_homeassistant_custom_component.common import MockConfigEntry
+from pytest_homeassistant_custom_component.common import (
+    MockConfigEntry,
+    async_fire_time_changed,
+)
 from pytest_homeassistant_custom_component.test_util.aiohttp import (
     AiohttpClientMockResponse,
 )
@@ -80,3 +85,25 @@ async def unit(hass, cloud, entry, room):
     assert await hass.config_entries.async_setup(entry.entry_id)
     await hass.async_block_till_done()
     return entry
+
+
+async def settle(hass):
+    """Let everything that is due run.
+
+    Not async_block_till_done, which would also sit out an automation's delays.
+    """
+    for _ in range(60):
+        await asyncio.sleep(0)
+
+
+@pytest.fixture
+def wait(hass, freezer, unit):
+    """Let minutes pass, half a minute at a time."""
+
+    async def _wait(minutes):
+        for _ in range(round(minutes * 2)):
+            freezer.tick(timedelta(seconds=30))
+            async_fire_time_changed(hass)
+            await settle(hass)
+
+    return _wait

@@ -10,7 +10,13 @@ DOMAIN = "mitsubishi_melview"
 CARD_FILE = "melview-power-card.js"
 CARD_URL = f"/{DOMAIN}/{CARD_FILE}"
 
-PLATFORMS = [Platform.CLIMATE, Platform.NUMBER, Platform.SENSOR, Platform.SWITCH]
+PLATFORMS = [
+    Platform.CLIMATE,
+    Platform.NUMBER,
+    Platform.SENSOR,
+    Platform.SWITCH,
+    Platform.TIME,
+]
 
 API_BASE = "https://api.melview.net/api/"
 # Sent by the app this integration was derived from (app 6.4, revision 1977).
@@ -32,6 +38,10 @@ SETTLE_TIME = timedelta(seconds=20)
 CONF_UNITS = "units"
 CONF_POWER_SENSOR = "power_sensor"
 CONF_ZONES = "zones"
+
+# A manual hold always lasts at least this long, so one that starts just before its usual
+# end runs on to the next day.
+MIN_HOLD = timedelta(hours=1)
 
 MODE_HEAT = 1
 MODE_DRY = 2

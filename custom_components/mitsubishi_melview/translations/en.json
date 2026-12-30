@@ -79,6 +79,9 @@
       },
       "zone_control": {
         "name": "{zone} sensor control"
+      },
+      "manual_hold": {
+        "name": "Manual hold"
       }
     },
     "number": {
@@ -123,8 +126,14 @@
           "disabled": "Disabled",
           "running": "Running",
           "standby": "Standby, will restart by itself",
-          "unit_off": "Turned off"
+          "unit_off": "Turned off",
+          "manual_hold": "Held off by hand"
         }
+      }
+    },
+    "time": {
+      "hold_end": {
+        "name": "Manual hold ends at"
       }
     }
   }

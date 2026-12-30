@@ -5,28 +5,12 @@ minutes with all zones shut, at least 10 minutes off. The unit starts out coolin
 zones 1 (Ling) and 2 (Orm) open and mapped, and 3 (Tofu) shut and not mapped.
 """
 
-from datetime import timedelta
-
 import pytest
-from pytest_homeassistant_custom_component.common import async_fire_time_changed
 
 from .test_entities import CLIMATE, call
 
 STATUS = "sensor.kwong_pastry_sensor_control_status"
 ORM = "switch.kwong_pastry_orm"
-
-
-@pytest.fixture
-def wait(hass, freezer, unit):
-    """Let minutes pass, half a minute at a time."""
-
-    async def _wait(minutes):
-        for _ in range(round(minutes * 2)):
-            freezer.tick(timedelta(seconds=30))
-            async_fire_time_changed(hass)
-            await hass.async_block_till_done(wait_background_tasks=True)
-
-    return _wait
 
 
 async def test_shuts_a_zone_at_its_threshold(hass, cloud, room, wait) -> None:
@@ -108,7 +92,7 @@ async def test_a_unit_turned_off_by_hand_stays_off(hass, cloud, room, wait) -> N
     room("orm", 30)
     await wait(30)
     assert cloud.commands == ["PW0"]
-    assert hass.states.get(STATUS).state == "unit_off"
+    assert hass.states.get(STATUS).state == "manual_hold"
 
 
 async def test_off_by_hand_during_standby_stays_off(hass, cloud, room, wait) -> None:
@@ -164,6 +148,12 @@ async def test_turning_control_on_arms_a_unit_that_is_off(
     await call(hass, "switch", "turn_off", switch)
     assert hass.states.get(STATUS).state == "disabled"
     await call(hass, "switch", "turn_on", switch)
+    # Nothing may start the unit during a manual hold, not even this.
+    room("orm", 25)
+    await wait(12)
+    assert cloud.commands == ["PW0"]
+    room("orm", 22.5)
+    await call(hass, "switch", "turn_off", "switch.kwong_pastry_manual_hold")
     assert hass.states.get(STATUS).state == "standby"
     room("orm", 25)
     await wait(6)

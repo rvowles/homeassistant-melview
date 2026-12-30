@@ -17,6 +17,18 @@ views:
               - type: climate-fan-modes
                 style: dropdown
 
+          # Only there while somebody has turned the unit off by hand.
+          - type: tile
+            entity: switch.ducted_manual_hold
+            name: Held off by hand
+            state_content: until
+            visibility:
+              - condition: state
+                entity: switch.ducted_manual_hold
+                state: "on"
+            grid_options:
+              columns: full
+
           - type: entities
             title: Zones
             entities:
@@ -35,6 +47,7 @@ views:
                 label: Waiting times
               - number.ducted_turn_off_after_all_zones_shut_for
               - number.ducted_minimum_off_time
+              - time.ducted_manual_hold_ends_at
 
       - type: grid
         column_span: 2

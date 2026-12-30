@@ -12,6 +12,10 @@ The rules:
 
 Sensor control only reopens what it shut and only restarts what it stopped ("held"
 below), so anything a person turns off stays off.
+
+The manual hold is separate, and is there for automations as well: when a person turns
+the unit off, by whatever means, the hold is on until a set time of day. Nothing here
+starts the unit during a hold, and automations can check it before they do.
 """
 
 from __future__ import annotations
@@ -20,7 +24,7 @@ import asyncio
 import logging
 from collections.abc import Mapping
 from dataclasses import asdict, dataclass, field
-from datetime import datetime, timedelta
+from datetime import datetime, time, timedelta
 from enum import StrEnum
 from typing import Any
 
@@ -28,13 +32,21 @@ from homeassistant.const import ATTR_UNIT_OF_MEASUREMENT, UnitOfTemperature
 from homeassistant.core import CALLBACK_TYPE, Event, HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.event import (
+    async_track_point_in_utc_time,
     async_track_state_change_event,
     async_track_time_interval,
 )
 from homeassistant.util import dt as dt_util
 from homeassistant.util.unit_conversion import TemperatureConverter
 
-from .const import CONTROL_INTERVAL, MODE_AUTO, MODE_COOL, MODE_HEAT, ZONE_ON
+from .const import (
+    CONTROL_INTERVAL,
+    MIN_HOLD,
+    MODE_AUTO,
+    MODE_COOL,
+    MODE_HEAT,
+    ZONE_ON,
+)
 from .coordinator import UnitCoordinator
 
 _LOGGER = logging.getLogger(__name__)
@@ -63,6 +75,12 @@ class UnitSettings:
     off_since: str | None = None
     off_after: float = 2
     min_off: float = 10
+    # Whether the unit was last seen on. Cleared when it is told to turn off, so if this
+    # is set and the unit is off, somebody turned it off at the wall or in the app.
+    seen_on: bool = False
+    hold_until: str | None = None
+    # Time of day a manual hold ends.
+    hold_end: str = "06:00:00"
     zones: dict[int, ZoneSettings] = field(default_factory=dict)
 
     @classmethod
@@ -84,7 +102,9 @@ class Status(StrEnum):
     RUNNING = "running"
     # Shut down by sensor control, and will restart by itself.
     STANDBY = "standby"
-    # Turned off by somebody, and will stay off.
+    # Turned off by a person, and nothing may start it until the hold ends.
+    MANUAL_HOLD = "manual_hold"
+    # Turned off by somebody or something else, and will stay off.
     UNIT_OFF = "unit_off"
 
 
@@ -110,14 +130,21 @@ class SensorControl:
         # When each condition being timed became true.
         self._since: dict[str, datetime] = {}
         self._lock = asyncio.Lock()
+        self._cancel_hold_end: CALLBACK_TYPE | None = None
         for zone_id in self.sensors:
             settings.zones.setdefault(zone_id, ZoneSettings())
 
     @callback
     def async_start(self) -> list[CALLBACK_TYPE]:
         """Start watching. Returns the callbacks that stop it."""
+        self._schedule_hold_end()
+        self._observe()
+        stops = [
+            self.coordinator.async_add_listener(self._observe),
+            self._stop_hold_timer,
+        ]
         if not self.sensors:
-            return []
+            return stops
 
         @callback
         def _changed(_event: Event | datetime | None = None) -> None:
@@ -125,6 +152,7 @@ class SensorControl:
 
         self._schedule()
         return [
+            *stops,
             self.coordinator.async_add_listener(_changed),
             async_track_state_change_event(
                 self.hass, list(self.sensors.values()), _changed
@@ -147,16 +175,119 @@ class SensorControl:
             return Status.DISABLED
         if self.coordinator.data.power:
             return Status.RUNNING
+        if self.hold_active:
+            return Status.MANUAL_HOLD
         return Status.STANDBY if self.settings.held else Status.UNIT_OFF
+
+    # The manual hold
+
+    @property
+    def hold_until(self) -> datetime | None:
+        """When the manual hold ends, or None if there is none."""
+        if not self.settings.hold_until:
+            return None
+        until = dt_util.parse_datetime(self.settings.hold_until, raise_on_error=True)
+        return until if until > dt_util.utcnow() else None
+
+    @property
+    def hold_active(self) -> bool:
+        """Whether nothing may start the unit by itself."""
+        return self.hold_until is not None
+
+    @callback
+    def _set_hold(self, on: bool) -> None:
+        """Start a hold, or end it."""
+        until = None
+        if on:
+            end = time.fromisoformat(self.settings.hold_end)
+            earliest = dt_util.now() + MIN_HOLD
+            until = datetime.combine(earliest.date(), end, earliest.tzinfo)
+            if until < earliest:
+                until = datetime.combine(
+                    earliest.date() + timedelta(days=1), end, earliest.tzinfo
+                )
+        self.settings.hold_until = until and until.isoformat()
+        self._schedule_hold_end()
+
+    @callback
+    def _stop_hold_timer(self) -> None:
+        if self._cancel_hold_end:
+            self._cancel_hold_end()
+            self._cancel_hold_end = None
+
+    @callback
+    def _schedule_hold_end(self) -> None:
+        self._stop_hold_timer()
+
+        @callback
+        def _ended(_now: datetime) -> None:
+            self._cancel_hold_end = None
+            self.settings.hold_until = None
+            self.async_changed()
+
+        if until := self.hold_until:
+            self._cancel_hold_end = async_track_point_in_utc_time(
+                self.hass, _ended, until
+            )
+
+    async def async_hold(self) -> None:
+        """Keep the unit off until the hold ends, turning it off if it is on."""
+        if self.coordinator.data.power:
+            await self.async_user_command({"PW": 0})
+            return
+        self.settings.held = False
+        self._set_hold(True)
+        self.async_changed()
+
+    @callback
+    def async_release_hold(self) -> None:
+        """Let automations start the unit again."""
+        self._set_hold(False)
+        self.async_changed()
+
+    @callback
+    def async_set_hold_end(self, end: time) -> None:
+        """Change the time of day holds end, including one that is on now."""
+        self.settings.hold_end = end.isoformat()
+        if self.hold_active:
+            self._set_hold(True)
+        self.async_changed()
+
+    @callback
+    def _observe(self) -> None:
+        """Notice the unit being turned on or off outside Home Assistant."""
+        state = self.coordinator.data
+        if (
+            not self.coordinator.last_update_success
+            or not state.online
+            # Until the unit confirms it, this is only what we asked for.
+            or self.coordinator.is_pending("PW")
+            or state.power == self.settings.seen_on
+        ):
+            return
+        self.settings.seen_on = state.power
+        self.settings.held = False
+        self._set_hold(not state.power)
+        self.async_changed()
 
     # Things people do
 
-    async def async_user_command(self, commands: Mapping[str, float]) -> None:
-        """Send a command somebody asked for, which sensor control then respects."""
+    async def async_user_command(
+        self, commands: Mapping[str, float], *, by_person: bool = True
+    ) -> None:
+        """Send a command somebody asked for, which sensor control then respects.
+
+        An automation can ask too. Then turning the unit off does not start a hold.
+        """
         async with self._lock:
+            power = commands.get("PW")
+            if power == 0:
+                self.settings.seen_on = False
             await self.coordinator.async_send(commands)
-            if commands.get("PW") == 0:
+            if power == 0:
                 self.settings.held = False
+            if power == 1 or (power == 0 and by_person):
+                self._set_hold(power == 0)
             for zone_id, zone in self.settings.zones.items():
                 if f"Z{zone_id}" in commands:
                     zone.held = False
@@ -251,18 +382,20 @@ class SensorControl:
                 commands.get(f"Z{z}", self._is_open(z)) for z in self.sensors
             )
             stop = self._lasted("off", not any_open and not waiting, settings.off_after)
-            if stop:
-                commands["PW"] = 0
-            if commands:
-                await self.coordinator.async_send(commands)
+            # Noted before sending: if the answer gets lost the unit may still have
+            # acted. If it has not, it is seen to be on and this is undone.
             for zone_id in shut:
                 settings.zones[zone_id].held = True
             if stop:
+                commands["PW"] = 0
                 settings.held = True
+                settings.seen_on = False
                 settings.off_since = dt_util.utcnow().isoformat()
+            if commands:
+                await self.coordinator.async_send(commands)
         else:
             self._since.pop("off", None)
-            if settings.held and wanted and self._rested():
+            if settings.held and wanted and self._rested() and not self.hold_active:
                 # "held" is cleared once the unit and zones are seen to be on.
                 await self.coordinator.async_send(
                     {"PW": 1} | {f"Z{z}": 1 for z in wanted}
