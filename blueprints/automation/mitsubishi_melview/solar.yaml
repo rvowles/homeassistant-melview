@@ -1,9 +1,10 @@
 blueprint:
   name: Air conditioner on spare solar power
   description: >
-    Turns a MelView air conditioner on when a room is hot and there is enough spare solar
-    power, and off again when there is not. It leaves the unit alone while its Manual hold
-    is on, and only turns off what it turned on itself.
+    Runs a MelView air conditioner on spare solar power when a room is hot. It starts with
+    the fan low, speeds up if there is still power to spare, slows down when there is not,
+    and only then turns off. With a home battery it waits until that is charged. It leaves
+    the unit alone while its Manual hold is on, and only turns off what it turned on itself.
 
 
     Create a toggle helper first, under Settings > Devices & services > Helpers.
@@ -46,12 +47,27 @@ blueprint:
       name: Spare power
       description: >
         A sensor in W that is above 0 while you export to the grid and below 0 while you
-        import.
+        import. Best averaged over a few minutes.
       selector:
         entity:
           filter:
             - domain: sensor
               device_class: power
+    battery:
+      name: Battery level
+      description: Leave empty if you have no home battery.
+      default: []
+      selector:
+        entity:
+          filter:
+            - domain: sensor
+              device_class: battery
+    battery_min:
+      name: Battery at least
+      description: Below this it does not start, and it turns off as if the sun had gone.
+      default: 90
+      selector:
+        number: { min: 0, max: 100, unit_of_measurement: "%", mode: box }
     hot:
       name: Turn on above
       default: 24
@@ -68,15 +84,31 @@ blueprint:
       default: 10
       selector:
         number: { min: 0, max: 120, unit_of_measurement: min, mode: box }
+    more:
+      name: Spare power to speed up
+      description: What must still be left over while the unit runs with the fan low.
+      default: 500
+      selector:
+        number: { min: 0, max: 20000, step: 50, unit_of_measurement: W, mode: box }
+    more_for:
+      name: For this long
+      default: 10
+      selector:
+        number: { min: 1, max: 120, unit_of_measurement: min, mode: box }
     short:
-      name: Spare power to turn off
+      name: Spare power to slow down and turn off
       description: Below 0 allows some import. -300 means importing more than 300 W.
       default: -300
       selector:
         number: { min: -20000, max: 20000, step: 50, unit_of_measurement: W, mode: box }
+    slow_for:
+      name: Slow down after
+      default: 5
+      selector:
+        number: { min: 0, max: 120, unit_of_measurement: min, mode: box }
     short_for:
-      name: For this long
-      description: Clouds shorter than this change nothing.
+      name: Turn off after
+      description: Clouds shorter than this do not turn it off.
       default: 15
       selector:
         number: { min: 0, max: 120, unit_of_measurement: min, mode: box }
@@ -85,6 +117,17 @@ blueprint:
       default: 30
       selector:
         number: { min: 0, max: 240, unit_of_measurement: min, mode: box }
+    fan_low:
+      name: Fan when starting and slowing down
+      description: A fan mode of this air conditioner, such as low.
+      default: low
+      selector:
+        text:
+    fan_full:
+      name: Fan when there is plenty
+      default: auto
+      selector:
+        text:
     mode:
       name: Mode
       default: cool
@@ -102,10 +145,16 @@ mode: parallel
 max: 10
 max_exceeded: silent
 
+trigger_variables:
+  battery: !input battery
+  battery_min: !input battery_min
+
 variables:
   climate: !input climate
   started: !input started
   spare: !input spare
+  battery: !input battery
+  battery_min: !input battery_min
   short: !input short
   short_for: !input short_for
   min_run: !input min_run
@@ -121,6 +170,10 @@ triggers:
     above: !input hot
     for: { minutes: 5 }
     id: start
+  - trigger: template
+    value_template: "{{ battery | length > 0 and states(battery) | float(0) >= battery_min }}"
+    for: { minutes: !input enough_for }
+    id: start
   # The hold ended, by itself or by hand.
   - trigger: state
     entity_id: !input hold
@@ -130,12 +183,28 @@ triggers:
 
   - trigger: numeric_state
     entity_id: !input spare
+    above: !input more
+    for: { minutes: !input more_for }
+    id: faster
+  - trigger: numeric_state
+    entity_id: !input spare
+    below: !input short
+    for: { minutes: !input slow_for }
+    id: slower
+
+  - trigger: numeric_state
+    entity_id: !input spare
     below: !input short
     for: { minutes: !input short_for }
     id: stop
   - trigger: state
     entity_id: !input spare
     to: unavailable
+    for: { minutes: !input short_for }
+    id: stop
+  # A battery with no reading counts as empty.
+  - trigger: template
+    value_template: "{{ battery | length > 0 and states(battery) | float(0) < battery_min }}"
     for: { minutes: !input short_for }
     id: stop
   # A restart forgets how long the sun has been gone, so look again after a while.
@@ -176,6 +245,9 @@ actions:
           - condition: numeric_state
             entity_id: !input spare
             above: !input enough
+          - &battery_ok
+            condition: template
+            value_template: "{{ battery | length == 0 or states(battery) | float(0) >= battery_min }}"
         sequence:
           - action: climate.set_temperature
             target: { entity_id: !input climate }
@@ -184,6 +256,57 @@ actions:
               temperature: !input temperature
           - action: input_boolean.turn_on
             target: { entity_id: !input started }
+          # A unit without this fan mode still runs, only without the steps.
+          - action: climate.set_fan_mode
+            target: { entity_id: !input climate }
+            data: { fan_mode: !input fan_low }
+            continue_on_error: true
+          # If there was plenty all along, nothing will change to say so.
+          - delay: { minutes: !input more_for }
+          - &running
+            condition: template
+            value_template: "{{ is_state(started, 'on') and not is_state(climate, ['off', 'unavailable']) }}"
+          - condition: state
+            entity_id: !input climate
+            attribute: fan_mode
+            state: !input fan_low
+          - condition: numeric_state
+            entity_id: !input spare
+            above: !input more
+          - *battery_ok
+          - action: climate.set_fan_mode
+            target: { entity_id: !input climate }
+            data: { fan_mode: !input fan_full }
+
+      # Only between the two fan modes: another one was chosen by a person.
+      - conditions:
+          - condition: trigger
+            id: faster
+          - *running
+          - condition: state
+            entity_id: !input climate
+            attribute: fan_mode
+            state: !input fan_low
+          - *battery_ok
+          - condition: template
+            value_template: "{{ (now() - states[started].last_changed).total_seconds() > 60 }}"
+        sequence:
+          - action: climate.set_fan_mode
+            target: { entity_id: !input climate }
+            data: { fan_mode: !input fan_full }
+
+      - conditions:
+          - condition: trigger
+            id: slower
+          - *running
+          - condition: state
+            entity_id: !input climate
+            attribute: fan_mode
+            state: !input fan_full
+        sequence:
+          - action: climate.set_fan_mode
+            target: { entity_id: !input climate }
+            data: { fan_mode: !input fan_low }
 
       - conditions:
           - condition: trigger
@@ -202,7 +325,9 @@ actions:
             state: "on"
           # A meter with no reading counts as no sun.
           - condition: template
-            value_template: "{{ states(spare) | float(-99999) < short }}"
+            value_template: >
+              {{ states(spare) | float(-99999) < short
+                 or (battery | length > 0 and states(battery) | float(0) < battery_min) }}
           - action: climate.turn_off
             target: { entity_id: !input climate }
           - action: input_boolean.turn_off

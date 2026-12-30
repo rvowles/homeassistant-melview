@@ -11,6 +11,8 @@ A Home Assistant integration for Mitsubishi Electric air conditioners that use t
 - a **manual hold**, so that automations do not turn the unit back on after somebody turned it off;
 - a ready-made automation that runs the unit on spare solar power.
 
+![A dashboard with the thermostat, rooms with their temperatures, a manual hold and solar](docs/images/dashboard.png)
+
 Units reported as Lossnay ventilation or hot water are left out.
 
 ## Install
@@ -70,6 +72,8 @@ With mapped zones there is also:
 | `switch.ducted_bedroom_sensor_control` | Sensor control for this zone only | on |
 | `number.ducted_turn_off_after_all_zones_shut_for` | Minutes with all mapped zones shut before the unit turns off | 2 |
 | `number.ducted_minimum_off_time` | Minutes the unit then rests before it may restart | 10 |
+
+![The settings for sensor control and for each room](docs/images/settings.png)
 
 ## How sensor control behaves
 
@@ -157,7 +161,7 @@ conditions:
 
 [solar.yaml](blueprints/automation/mitsubishi_melview/solar.yaml) is a blueprint: an automation
 you fill in on a form. It turns the unit on when a room is hot and there is spare solar power, and
-off when the sun goes. It respects the manual hold.
+slows down and turns off when the sun goes. It respects the manual hold.
 
 You need a sensor for **spare power** in W, above 0 while you export and below 0 while you import.
 If your meter counts the other way round, make a template sensor under **Settings > Devices &
@@ -168,17 +172,19 @@ services > Helpers** with the device class *Power*, the unit W and this template
 ```
 
 **With a home battery**, the meter alone is not enough: the battery takes spare power before any is
-exported, and hides a lack of it by discharging. Use a template like this one, for a grid sensor that
-is above 0 while exporting and a battery sensor that is above 0 while charging. It always counts
-discharging as a shortage, and counts charging as spare only once the battery is 80% full, so that the
-battery comes first:
+exported, and hides a lack of it by discharging. Add the two, for a grid sensor that is above 0 while
+exporting and a battery sensor that is above 0 while charging:
 
 ```jinja
-{% set grid = states('sensor.grid_power') | float %}
-{% set battery = states('sensor.battery_power') | float %}
-{% set level = states('sensor.battery_level') | float %}
-{{ grid + (battery if battery < 0 or level >= 80 else 0) }}
+{{ states('sensor.grid_power') | float + states('sensor.battery_power') | float }}
 ```
+
+Also choose your battery's level under **Battery level** in the form. The unit then waits until the
+battery is at 90%, so that the battery comes first.
+
+**Average it.** Kettles and small clouds make spare power jump about. Add a **Statistics** helper on the
+sensor above, with the characteristic *Average linear* and a maximum age of 5 minutes, and use that one
+in the form.
 
 1. Go to **Settings > Automations & scenes > Blueprints > Import blueprint** and enter
    `https://github.com/rvowles/homeassistant-melview/blob/main/blueprints/automation/mitsubishi_melview/solar.yaml`.
@@ -189,11 +195,26 @@ battery comes first:
 | Setting | Starts at | What it does |
 |---|---|---|
 | Turn on above | 24 °C | How hot the room must be |
+| Battery at least | 90% | Below this it does not start, and it turns off as if the sun had gone |
 | Spare power to turn on | 2000 W for 10 minutes | Set it to about what the unit uses |
-| Spare power to turn off | -300 W for 15 minutes | Shorter clouds change nothing |
-| Run for at least | 30 minutes | Even if the sun goes |
+| Spare power to speed up | 500 W for 10 minutes | What is still left over with the fan low |
+| Spare power to slow down and turn off | -300 W | Below 0 allows some import |
+| Slow down after, Turn off after | 5 and 15 minutes | Shorter clouds change nothing |
+| Run for at least | 30 minutes | Even if the sun goes, to spare the compressor |
+| Fan when starting, Fan when there is plenty | low, auto | The two steps |
 | Mode, Set the unit to | Cool, 21 °C | How the unit is started |
 
+It goes up and down in steps:
+
+1. **On, fan low**, once there has been enough spare power for a while.
+2. **Fan on auto**, if there is still power to spare.
+3. **Fan low again**, when power runs short.
+4. **Off**, if it stays short.
+
+- **How much the fan saves depends on the unit.** The Table view of the power card shows it for yours. To
+  go without steps, enter the same fan mode twice.
+- **A fan speed you choose is left alone**, if it is neither of the two.
+- **The fan can be left on low** when the unit turns off. Check it when you next turn the unit on yourself.
 - **It turns off only what it started.** If a person turned the unit on, it is left running.
 - **To keep the unit running after the sun has gone**, turn the toggle helper off.
 - **It does not stop when the room is cool.** The unit's own thermostat or sensor control does
@@ -209,6 +230,8 @@ The integration comes with a dashboard card, **MelView power**. There is nothing
 2. Search for **MelView power** and choose your air conditioner.
 
 If it is not in the list, reload the page; in the mobile app, close and reopen it.
+
+![The card, with the unit having run for a few minutes](docs/images/power-card.png)
 
 - **The line is power**, and the scale on the left is for it alone.
 - **The shading behind it is the fan**, stronger for a faster speed.
@@ -237,10 +260,10 @@ Home Assistant keeps detailed history for 10 days by default, and the card canno
 kept. Power, fan speed and open zones are also kept as hourly averages for good; use the
 **Statistics graph** card for those.
 
-[docs/dashboard.yaml](docs/dashboard.yaml) is a full dashboard with this card and the controls. To
-use it, add a new dashboard from scratch under **Settings > Dashboards**, open it, press the pencil,
-then the three dots, then **Raw configuration editor**. Paste the file, change the entity ids to
-yours, and save.
+[docs/dashboard.yaml](docs/dashboard.yaml) is the full dashboard in the pictures here, with a page for
+the controls and one for the settings. To use it, add a new dashboard from scratch under **Settings >
+Dashboards**, open it, press the pencil, then the three dots, then **Raw configuration editor**. Paste
+the file, change the entity ids to yours, and save.
 
 ## Do more with automations
 

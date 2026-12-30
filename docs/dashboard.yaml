@@ -1,10 +1,11 @@
-# A view for an air conditioner called "Ducted" with zones Living, Bedroom and Study,
-# where Living and Bedroom have sensors. Change the entity ids to yours.
+# Two pages for an air conditioner called "Ducted" with zones Living, Bedroom and Study, where
+# Living and Bedroom have sensors. Change the entity ids to yours.
 # Uses only cards that come with Home Assistant or with this integration.
 title: Air conditioning
 views:
-  - title: Air conditioning
+  - title: Aircon
     path: aircon
+    icon: mdi:air-conditioner
     type: sections
     max_columns: 3
     sections:
@@ -12,59 +13,205 @@ views:
         cards:
           - type: thermostat
             entity: climate.ducted
+            name: Aircon
             features:
               - type: climate-hvac-modes
               - type: climate-fan-modes
-                style: dropdown
-
+                style: icons
+            grid_options: { columns: full }
           # Only there while somebody has turned the unit off by hand.
           - type: tile
             entity: switch.ducted_manual_hold
             name: Held off by hand
+            color: orange
             state_content: until
-            visibility:
-              - condition: state
-                entity: switch.ducted_manual_hold
-                state: "on"
-            grid_options:
-              columns: full
-
-          - type: entities
-            title: Zones
-            entities:
-              - switch.ducted_living
-              - switch.ducted_bedroom
-              - switch.ducted_study
-
-          - type: entities
-            title: Sensor control
-            entities:
-              - switch.ducted_sensor_control
-              - switch.ducted_follow_the_rooms
-              - sensor.ducted_sensor_control_status
-              - number.ducted_living_threshold
-              - number.ducted_bedroom_threshold
-              - type: section
-                label: Waiting times
-              - number.ducted_turn_off_after_all_zones_shut_for
-              - number.ducted_minimum_off_time
-              - time.ducted_manual_hold_ends_at
-              - type: section
-                label: Checking MelView
-              - sensor.ducted_next_check
-              - number.ducted_after_a_change_check_every
-              - number.ducted_after_a_change_keep_this_up_for
-              - number.ducted_by_day_check_every
-              - number.ducted_at_night_check_every
-              - time.ducted_day_checks_start_at
-              - time.ducted_night_checks_start_at
-
+            features: [{ type: toggle }]
+            features_position: inline
+            visibility: [{ condition: state, entity: switch.ducted_manual_hold, state: "on" }]
+            grid_options: { columns: full }
+          - type: tile
+            entity: sensor.ducted_power
+            name: Power
+            color: blue
+            grid_options: { columns: 6 }
+          - type: tile
+            entity: sensor.ducted_sensor_control_status
+            name: Sensor control
+            grid_options: { columns: 6 }
       - type: grid
-        column_span: 2
+        cards:
+          - type: heading
+            heading: Rooms with a sensor
+            heading_style: title
+            icon: mdi:home-thermometer
+          - type: tile
+            entity: switch.ducted_follow_the_rooms
+            name: Follow the rooms
+            color: teal
+            features: [{ type: toggle }]
+            features_position: inline
+            grid_options: { columns: full }
+          - type: tile
+            entity: switch.ducted_living
+            name: Living
+            color: teal
+            tap_action: { action: toggle }
+            grid_options: { columns: 6 }
+          - type: tile
+            entity: sensor.living_temperature
+            name: Now
+            color: orange
+            grid_options: { columns: 6 }
+          - type: tile
+            entity: number.ducted_living_threshold
+            name: Shut at
+            features: [{ type: numeric-input, style: buttons }]
+            features_position: inline
+            grid_options: { columns: full }
+          - type: tile
+            entity: switch.ducted_bedroom
+            name: Bedroom
+            color: teal
+            tap_action: { action: toggle }
+            grid_options: { columns: 6 }
+          - type: tile
+            entity: sensor.bedroom_temperature
+            name: Now
+            color: orange
+            grid_options: { columns: 6 }
+          - type: tile
+            entity: number.ducted_bedroom_threshold
+            name: Shut at
+            features: [{ type: numeric-input, style: buttons }]
+            features_position: inline
+            grid_options: { columns: full }
+      - type: grid
+        cards:
+          - type: heading
+            heading: Other rooms
+            heading_style: title
+            icon: mdi:hvac
+          - type: tile
+            entity: switch.ducted_study
+            name: Study
+            color: teal
+            tap_action: { action: toggle }
+            grid_options: { columns: 6 }
+      - type: grid
+        cards:
+          # Leave this section out if you do not use the solar automation.
+          - type: heading
+            heading: Solar
+            heading_style: title
+            icon: mdi:solar-power
+          - type: tile
+            entity: automation.air_conditioner_on_spare_solar_power
+            name: Run on spare solar
+            color: amber
+            features: [{ type: toggle }]
+            features_position: inline
+            grid_options: { columns: full }
+          - type: tile
+            entity: sensor.spare_solar_power
+            name: Spare solar
+            color: amber
+            grid_options: { columns: 6 }
+          - type: tile
+            entity: input_boolean.solar_started_the_aircon
+            name: Started by solar
+            color: amber
+            grid_options: { columns: 6 }
+      - type: grid
+        column_span: 3
         cards:
           # Comes with the integration. It finds the unit's power, fan and zones by itself.
           - type: custom:melview-power-card
             entity: climate.ducted
+            title: Power, fan and rooms
             hours_to_show: 24
-            grid_options:
-              columns: full
+            grid_options: { columns: full }
+
+  - title: Settings
+    path: settings
+    icon: mdi:cog
+    type: sections
+    max_columns: 3
+    sections:
+      - type: grid
+        cards:
+          - type: heading
+            heading: Sensor control
+            heading_style: title
+            icon: mdi:home-thermometer
+          - type: entities
+            grid_options: { columns: full }
+            entities:
+              - entity: switch.ducted_sensor_control
+                name: Sensor control
+              - entity: number.ducted_turn_off_after_all_zones_shut_for
+                name: Turn off after all rooms shut for
+              - entity: number.ducted_minimum_off_time
+                name: Then stay off for at least
+              - type: section
+                label: Manual hold
+              - entity: switch.ducted_manual_hold
+                name: Hold off now
+              - entity: time.ducted_manual_hold_ends_at
+                name: Hold ends at
+      - type: grid
+        cards:
+          - type: heading
+            heading: Each room
+            heading_style: title
+            icon: mdi:door
+          - type: entities
+            title: Living
+            grid_options: { columns: full }
+            entities:
+              - entity: switch.ducted_living_sensor_control
+                name: Sensor control
+              - entity: number.ducted_living_threshold
+                name: Shut at
+              - entity: number.ducted_living_restart_margin
+                name: Reopen when past by
+              - entity: number.ducted_living_shut_after
+                name: Wait before shutting
+              - entity: number.ducted_living_reopen_after
+                name: Wait before reopening
+          - type: entities
+            title: Bedroom
+            grid_options: { columns: full }
+            entities:
+              - entity: switch.ducted_bedroom_sensor_control
+                name: Sensor control
+              - entity: number.ducted_bedroom_threshold
+                name: Shut at
+              - entity: number.ducted_bedroom_restart_margin
+                name: Reopen when past by
+              - entity: number.ducted_bedroom_shut_after
+                name: Wait before shutting
+              - entity: number.ducted_bedroom_reopen_after
+                name: Wait before reopening
+      - type: grid
+        cards:
+          - type: heading
+            heading: Checking MelView
+            heading_style: title
+            icon: mdi:cloud-refresh
+          - type: entities
+            grid_options: { columns: full }
+            entities:
+              - entity: sensor.ducted_next_check
+                name: Next check
+              - entity: number.ducted_after_a_change_check_every
+                name: After a change, every
+              - entity: number.ducted_after_a_change_keep_this_up_for
+                name: Keep this up for
+              - entity: number.ducted_by_day_check_every
+                name: By day, every
+              - entity: number.ducted_at_night_check_every
+                name: At night, every
+              - entity: time.ducted_day_checks_start_at
+                name: Day starts at
+              - entity: time.ducted_night_checks_start_at
+                name: Night starts at

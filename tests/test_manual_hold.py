@@ -181,7 +181,13 @@ async def test_only_automations_do_not_hold(hass, unit) -> None:
 # The solar automation
 
 
-async def add_solar(hass, started=False) -> None:
+@pytest.fixture
+def solar_inputs(request):
+    """Extra blueprint inputs, for tests that need them."""
+    return getattr(request, "param", {})
+
+
+async def add_solar(hass, started=False, inputs=None) -> None:
     """Set up the blueprint as a user would."""
     assert await async_setup_component(
         hass,
@@ -193,7 +199,7 @@ async def add_solar(hass, started=False) -> None:
         expected_domain="automation",
         schema=AUTOMATION_BLUEPRINT_SCHEMA,
     )
-    inputs = BlueprintInputs(
+    filled = BlueprintInputs(
         blueprint,
         {
             "use_blueprint": {
@@ -204,20 +210,21 @@ async def add_solar(hass, started=False) -> None:
                     "started": STARTED,
                     "room": "sensor.isaan_room",
                     "spare": "sensor.spare",
+                    **(inputs or {}),
                 },
             }
         },
     )
-    inputs.validate()
+    filled.validate()
     assert await async_setup_component(
-        hass, "automation", {"automation": [inputs.async_substitute()]}
+        hass, "automation", {"automation": [filled.async_substitute()]}
     )
     await hass.async_block_till_done()
     assert hass.states.async_entity_ids("automation")
 
 
 @pytest.fixture
-async def solar(hass, cloud, unit, room, wait):
+async def solar(hass, cloud, unit, room, wait, solar_inputs):
     """The blueprint, with the unit off and nobody holding it. Returns a way to set the sun."""
 
     def _sun(watts) -> None:
@@ -230,29 +237,34 @@ async def solar(hass, cloud, unit, room, wait):
     await call(hass, "switch", "turn_off", HOLD)
     await wait(2)
     cloud.commands.clear()
-    await add_solar(hass)
+    await add_solar(hass, inputs=solar_inputs)
     return _sun
 
 
 START = ["PW1,MD3,TS21"]
 
 
+def onoff(cloud) -> list[str]:
+    """Return the commands sent, leaving out the fan."""
+    return [c for c in cloud.commands if not c.startswith("FS")]
+
+
 async def test_solar_starts_and_stops(hass, cloud, solar, wait) -> None:
     solar(3000)
     await wait(9)
-    assert cloud.commands == []
+    assert onoff(cloud) == []
     await wait(2)
-    assert cloud.commands == START
+    assert onoff(cloud) == START
     assert hass.states.get(STARTED).state == "on"
     # A cloud shorter than 15 minutes changes nothing.
     solar(-1000)
     await wait(10)
     solar(500)
     await wait(30)
-    assert cloud.commands == START
+    assert onoff(cloud) == START
     solar(-1000)
     await wait(16)
-    assert cloud.commands == [*START, "PW0"]
+    assert onoff(cloud) == [*START, "PW0"]
     assert hass.states.get(STARTED).state == "off"
     assert hold(hass) == "off"
 
@@ -262,19 +274,19 @@ async def test_solar_runs_for_the_minimum_time(cloud, solar, wait) -> None:
     await wait(10.5)
     solar(-1000)
     await wait(28)
-    assert cloud.commands == START
+    assert onoff(cloud) == START
     await wait(3)
-    assert cloud.commands == [*START, "PW0"]
+    assert onoff(cloud) == [*START, "PW0"]
 
 
 async def test_solar_waits_for_heat(cloud, room, solar, wait) -> None:
     room("isaan", 23)
     solar(3000)
     await wait(20)
-    assert cloud.commands == []
+    assert onoff(cloud) == []
     room("isaan", 24.5)
     await wait(6)
-    assert cloud.commands == START
+    assert onoff(cloud) == START
 
 
 @pytest.mark.parametrize("where", ["home assistant", "wall"])
@@ -298,7 +310,7 @@ async def test_solar_leaves_it_off_after_a_person_turns_it_off(
         await wait(20)
         solar(3000)
         await wait(20)
-    assert cloud.commands == []
+    assert onoff(cloud) == []
 
     # The next day it may start again.
     solar(-500)
@@ -306,7 +318,7 @@ async def test_solar_leaves_it_off_after_a_person_turns_it_off(
     assert hold(hass) == "off"
     solar(3000)
     await wait(12)
-    assert cloud.commands == START
+    assert onoff(cloud) == START
 
 
 async def test_solar_leaves_alone_what_a_person_started(
@@ -317,7 +329,7 @@ async def test_solar_leaves_alone_what_a_person_started(
     await wait(15)
     solar(-1000)
     await wait(40)
-    assert cloud.commands == ["PW1"]
+    assert onoff(cloud) == ["PW1"]
 
 
 async def test_solar_ends_a_pause_when_the_sun_goes(
@@ -338,7 +350,7 @@ async def test_solar_ends_a_pause_when_the_sun_goes(
     cloud.commands.clear()
     room("orm", 30)
     await wait(20)
-    assert cloud.commands == []
+    assert onoff(cloud) == []
 
 
 async def test_solar_stops_when_the_meter_goes_silent(cloud, solar, wait) -> None:
@@ -346,7 +358,7 @@ async def test_solar_stops_when_the_meter_goes_silent(cloud, solar, wait) -> Non
     await wait(50)
     solar("unavailable")
     await wait(16)
-    assert cloud.commands == [*START, "PW0"]
+    assert onoff(cloud) == [*START, "PW0"]
 
 
 async def test_solar_stops_after_a_restart_in_the_dark(
@@ -359,7 +371,92 @@ async def test_solar_stops_after_a_restart_in_the_dark(
     await add_solar(hass, started=True)
     await hass.async_start()
     await wait(29)
-    assert cloud.commands == []
+    assert onoff(cloud) == []
     await wait(2)
-    assert cloud.commands == ["PW0"]
+    assert onoff(cloud) == ["PW0"]
     assert hass.states.get(STARTED).state == "off"
+
+
+async def test_solar_ramps_up_and_down(hass, cloud, solar, wait) -> None:
+    solar(3000)
+    await wait(10.5)
+    # The unit now uses part of it, but plenty is left.
+    assert cloud.commands == [*START, "FS2"]
+    solar(1500)
+    await wait(9)
+    assert len(cloud.commands) == 2
+    await wait(2)
+    assert cloud.commands[2:] == ["FS0"]
+    # Short: slower first, off only if that is not enough.
+    solar(-800)
+    await wait(4)
+    assert len(cloud.commands) == 3
+    await wait(2)
+    assert cloud.commands[3:] == ["FS2"]
+    solar(100)
+    await wait(20)
+    assert len(cloud.commands) == 4
+    # Sun again, and then gone for good.
+    solar(900)
+    await wait(11)
+    assert cloud.commands[4:] == ["FS0"]
+    solar(-1000)
+    await wait(16)
+    assert cloud.commands[5:] == ["FS2", "PW0"]
+
+
+async def test_solar_stays_low_with_little_to_spare(cloud, solar, wait) -> None:
+    solar(2100)
+    await wait(10.5)
+    solar(200)
+    await wait(40)
+    assert cloud.commands == [*START, "FS2"]
+
+
+async def test_solar_leaves_a_fan_speed_a_person_chose(
+    hass, cloud, solar, wait
+) -> None:
+    solar(2100)
+    await wait(10.5)
+    solar(200)
+    await call(hass, "climate", "set_fan_mode", CLIMATE, fan_mode="medium")
+    solar(3000)
+    await wait(20)
+    solar(-800)
+    await wait(8)
+    assert cloud.commands == [*START, "FS2", "FS3"]
+    await wait(8)
+    assert cloud.commands[3:] == ["PW0"]
+
+
+def battery(hass, level) -> None:
+    hass.states.async_set("sensor.battery", str(level), {"unit_of_measurement": "%"})
+
+
+@pytest.mark.parametrize("solar_inputs", [{"battery": "sensor.battery"}], indirect=True)
+async def test_solar_waits_for_the_battery(hass, cloud, solar, wait) -> None:
+    battery(hass, 89)
+    solar(5000)
+    await wait(40)
+    assert cloud.commands == []
+    battery(hass, 90)
+    await wait(11)
+    assert onoff(cloud) == START
+    # Down again while there is still sun: off after the usual wait.
+    await wait(30)
+    battery(hass, 89)
+    await wait(14)
+    assert onoff(cloud) == START
+    await wait(2)
+    assert onoff(cloud) == [*START, "PW0"]
+
+
+@pytest.mark.parametrize("solar_inputs", [{"battery": "sensor.battery"}], indirect=True)
+@pytest.mark.parametrize("level", ["unknown", "unavailable"])
+async def test_solar_does_not_guess_the_battery(
+    hass, cloud, solar, wait, level
+) -> None:
+    battery(hass, level)
+    solar(5000)
+    await wait(40)
+    assert cloud.commands == []
