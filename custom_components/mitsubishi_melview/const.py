@@ -1,0 +1,55 @@
+"""Constants for the Mitsubishi MelView integration."""
+
+from datetime import timedelta
+
+from homeassistant.const import Platform
+
+DOMAIN = "mitsubishi_melview"
+
+# The dashboard card, served from the integration itself.
+CARD_FILE = "melview-power-card.js"
+CARD_URL = f"/{DOMAIN}/{CARD_FILE}"
+
+PLATFORMS = [Platform.CLIMATE, Platform.NUMBER, Platform.SENSOR, Platform.SWITCH]
+
+API_BASE = "https://api.melview.net/api/"
+# Sent by the app this integration was derived from (app 6.4, revision 1977).
+API_VERSION = 4
+APP_VERSION = "6.4.1977a"
+
+POLL_INTERVAL = timedelta(seconds=60)
+# How often sensor control re-checks its timers between state changes.
+CONTROL_INTERVAL = timedelta(seconds=30)
+# After a command, read the unit again this soon.
+CONFIRM_DELAY = 10
+# How long to believe a command we sent over what the cloud still reports.
+PENDING_TIMEOUT = timedelta(seconds=90)
+# Agreement from the cloud sooner than this may just be our command echoed back.
+SETTLE_TIME = timedelta(seconds=20)
+
+# Keys in the config entry options:
+# {"units": {unit_id: {"power_sensor": entity_id, "zones": {zone_id: entity_id}}}}
+CONF_UNITS = "units"
+CONF_POWER_SENSOR = "power_sensor"
+CONF_ZONES = "zones"
+
+MODE_HEAT = 1
+MODE_DRY = 2
+MODE_COOL = 3
+MODE_FAN = 7
+MODE_AUTO = 8
+
+ZONE_OFF = 0
+ZONE_ON = 1
+# The unit opened this zone itself, to give the air somewhere to go.
+ZONE_SPILL = 2
+
+FAN_AUTO = 0
+# Number of fan speeds the unit has -> {code sent to the unit: name}
+FAN_STAGES: dict[int, dict[int, str]] = {
+    1: {5: "on"},
+    2: {2: "low", 5: "high"},
+    3: {2: "low", 3: "medium", 5: "high"},
+    4: {2: "low", 3: "medium_low", 5: "medium_high", 6: "high"},
+    5: {1: "low", 2: "medium_low", 3: "medium", 5: "medium_high", 6: "high"},
+}

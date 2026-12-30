@@ -1,0 +1,47 @@
+{
+  "entity": {
+    "switch": {
+      "zone": {
+        "default": "mdi:air-filter",
+        "state": {
+          "on": "mdi:hvac",
+          "off": "mdi:hvac-off"
+        }
+      },
+      "control": {
+        "default": "mdi:home-thermometer"
+      },
+      "zone_control": {
+        "default": "mdi:home-thermometer-outline"
+      }
+    },
+    "number": {
+      "off_after": {
+        "default": "mdi:timer-outline"
+      },
+      "min_off": {
+        "default": "mdi:timer-outline"
+      },
+      "shut_after": {
+        "default": "mdi:timer-outline"
+      },
+      "reopen_after": {
+        "default": "mdi:timer-outline"
+      },
+      "margin": {
+        "default": "mdi:thermometer-lines"
+      }
+    },
+    "sensor": {
+      "fan_speed": {
+        "default": "mdi:fan"
+      },
+      "open_zones": {
+        "default": "mdi:hvac"
+      },
+      "control_status": {
+        "default": "mdi:home-thermometer"
+      }
+    }
+  }
+}

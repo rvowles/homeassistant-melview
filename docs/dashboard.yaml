@@ -1,0 +1,47 @@
+# A view for an air conditioner called "Ducted" with zones Living, Bedroom and Study,
+# where Living and Bedroom have sensors. Change the entity ids to yours.
+# Uses only cards that come with Home Assistant or with this integration.
+title: Air conditioning
+views:
+  - title: Air conditioning
+    path: aircon
+    type: sections
+    max_columns: 3
+    sections:
+      - type: grid
+        cards:
+          - type: thermostat
+            entity: climate.ducted
+            features:
+              - type: climate-hvac-modes
+              - type: climate-fan-modes
+                style: dropdown
+
+          - type: entities
+            title: Zones
+            entities:
+              - switch.ducted_living
+              - switch.ducted_bedroom
+              - switch.ducted_study
+
+          - type: entities
+            title: Sensor control
+            entities:
+              - switch.ducted_sensor_control
+              - sensor.ducted_sensor_control_status
+              - number.ducted_living_threshold
+              - number.ducted_bedroom_threshold
+              - type: section
+                label: Waiting times
+              - number.ducted_turn_off_after_all_zones_shut_for
+              - number.ducted_minimum_off_time
+
+      - type: grid
+        column_span: 2
+        cards:
+          # Comes with the integration. It finds the unit's power, fan and zones by itself.
+          - type: custom:melview-power-card
+            entity: climate.ducted
+            hours_to_show: 24
+            grid_options:
+              columns: full

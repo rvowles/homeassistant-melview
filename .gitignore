@@ -1,0 +1,10 @@
+# The original Mitsubishi app, kept locally for reference only
+/old/
+
+__pycache__/
+*.pyc
+.pytest_cache/
+.ruff_cache/
+.venv/
+venv/
+.DS_Store

@@ -1,0 +1,131 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Sign in to MelView",
+        "description": "Use the email address and password of the Mitsubishi Wi-Fi Control app.",
+        "data": {
+          "email": "Email",
+          "password": "Password"
+        }
+      },
+      "reauth_confirm": {
+        "title": "Sign in again",
+        "description": "MelView no longer accepts the password for {email}.",
+        "data": {
+          "password": "Password"
+        }
+      }
+    },
+    "error": {
+      "invalid_auth": "MelView did not accept this email address and password.",
+      "cannot_connect": "Could not reach MelView. Try again later."
+    },
+    "abort": {
+      "already_configured": "This account is already set up.",
+      "reauth_successful": "Signed in again."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Choose an air conditioner",
+        "data": {
+          "unit": "Air conditioner"
+        }
+      },
+      "sensors": {
+        "title": "{unit}: sensors",
+        "description": "Choose the power meter that measures this unit, and a temperature sensor for each zone that sensor control should look after. Leave a zone empty to control it only by hand.",
+        "data": {
+          "power_sensor": "Power meter",
+          "zone_1": "{zone_1}: temperature sensor",
+          "zone_2": "{zone_2}: temperature sensor",
+          "zone_3": "{zone_3}: temperature sensor",
+          "zone_4": "{zone_4}: temperature sensor",
+          "zone_5": "{zone_5}: temperature sensor",
+          "zone_6": "{zone_6}: temperature sensor",
+          "zone_7": "{zone_7}: temperature sensor",
+          "zone_8": "{zone_8}: temperature sensor"
+        }
+      }
+    },
+    "abort": {
+      "not_loaded": "The integration is not running, so its units are not known. Fix that first.",
+      "no_units": "There are no air conditioners on this account."
+    }
+  },
+  "entity": {
+    "climate": {
+      "unit": {
+        "state_attributes": {
+          "fan_mode": {
+            "state": {
+              "on": "On",
+              "low": "Low",
+              "medium_low": "Medium low",
+              "medium": "Medium",
+              "medium_high": "Medium high",
+              "high": "High",
+              "auto": "Auto"
+            }
+          }
+        }
+      }
+    },
+    "switch": {
+      "control": {
+        "name": "Sensor control"
+      },
+      "zone_control": {
+        "name": "{zone} sensor control"
+      }
+    },
+    "number": {
+      "off_after": {
+        "name": "Turn off after all zones shut for"
+      },
+      "min_off": {
+        "name": "Minimum off time"
+      },
+      "threshold": {
+        "name": "{zone} threshold"
+      },
+      "margin": {
+        "name": "{zone} restart margin"
+      },
+      "shut_after": {
+        "name": "{zone} shut after"
+      },
+      "reopen_after": {
+        "name": "{zone} reopen after"
+      }
+    },
+    "sensor": {
+      "power": {
+        "name": "Power"
+      },
+      "fan_speed": {
+        "name": "Fan speed"
+      },
+      "open_zones": {
+        "name": "Open zones"
+      },
+      "room_temperature": {
+        "name": "Room temperature"
+      },
+      "outdoor_temperature": {
+        "name": "Outdoor temperature"
+      },
+      "control_status": {
+        "name": "Sensor control status",
+        "state": {
+          "disabled": "Disabled",
+          "running": "Running",
+          "standby": "Standby, will restart by itself",
+          "unit_off": "Turned off"
+        }
+      }
+    }
+  }
+}

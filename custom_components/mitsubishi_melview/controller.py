@@ -1,0 +1,322 @@
+"""Sensor control: opens and shuts zones from room sensors, and stops and starts the unit.
+
+The rules:
+
+* An open zone is shut once its sensor has been at the threshold for "shut after".
+* A zone that sensor control shut is reopened once its sensor has drifted past the
+  threshold by the restart margin for "reopen after".
+* When every mapped zone has been shut for "unit off after", the unit is turned off,
+  whoever shut them.
+* A unit that sensor control turned off is turned on again when one of its zones needs
+  it, but not before it has rested for the minimum off time.
+
+Sensor control only reopens what it shut and only restarts what it stopped ("held"
+below), so anything a person turns off stays off.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+from collections.abc import Mapping
+from dataclasses import asdict, dataclass, field
+from datetime import datetime, timedelta
+from enum import StrEnum
+from typing import Any
+
+from homeassistant.const import ATTR_UNIT_OF_MEASUREMENT, UnitOfTemperature
+from homeassistant.core import CALLBACK_TYPE, Event, HomeAssistant, callback
+from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers.event import (
+    async_track_state_change_event,
+    async_track_time_interval,
+)
+from homeassistant.util import dt as dt_util
+from homeassistant.util.unit_conversion import TemperatureConverter
+
+from .const import CONTROL_INTERVAL, MODE_AUTO, MODE_COOL, MODE_HEAT, ZONE_ON
+from .coordinator import UnitCoordinator
+
+_LOGGER = logging.getLogger(__name__)
+
+
+@dataclass
+class ZoneSettings:
+    """Settings and memory for one mapped zone."""
+
+    enabled: bool = True
+    # Sensor control shut this zone, so it may reopen it.
+    held: bool = False
+    threshold: float = 22.0
+    margin: float = 1.0
+    shut_after: float = 5
+    reopen_after: float = 5
+
+
+@dataclass
+class UnitSettings:
+    """Settings and memory for one unit."""
+
+    enabled: bool = True
+    # Sensor control turned the unit off, so it may turn it on.
+    held: bool = False
+    off_since: str | None = None
+    off_after: float = 2
+    min_off: float = 10
+    zones: dict[int, ZoneSettings] = field(default_factory=dict)
+
+    @classmethod
+    def load(cls, data: Mapping[str, Any] | None) -> UnitSettings:
+        """Read what as_dict() saved."""
+        data = dict(data or {})
+        zones = {int(k): ZoneSettings(**v) for k, v in data.pop("zones", {}).items()}
+        return cls(**data, zones=zones)
+
+    def as_dict(self) -> dict[str, Any]:
+        """Return a form that can be saved."""
+        return asdict(self)
+
+
+class Status(StrEnum):
+    """What sensor control is doing."""
+
+    DISABLED = "disabled"
+    RUNNING = "running"
+    # Shut down by sensor control, and will restart by itself.
+    STANDBY = "standby"
+    # Turned off by somebody, and will stay off.
+    UNIT_OFF = "unit_off"
+
+
+class SensorControl:
+    """Sensor control for one unit. All commands to the unit go through here."""
+
+    def __init__(
+        self,
+        hass: HomeAssistant,
+        coordinator: UnitCoordinator,
+        settings: UnitSettings,
+        sensors: Mapping[int, str],
+        power_sensor: str | None,
+        save: CALLBACK_TYPE,
+    ) -> None:
+        """Set up control of a unit from {zone id: temperature sensor}."""
+        self.hass = hass
+        self.coordinator = coordinator
+        self.settings = settings
+        self.sensors = {z: s for z, s in sensors.items() if z in coordinator.info.zones}
+        self.power_sensor = power_sensor
+        self._save = save
+        # When each condition being timed became true.
+        self._since: dict[str, datetime] = {}
+        self._lock = asyncio.Lock()
+        for zone_id in self.sensors:
+            settings.zones.setdefault(zone_id, ZoneSettings())
+
+    @callback
+    def async_start(self) -> list[CALLBACK_TYPE]:
+        """Start watching. Returns the callbacks that stop it."""
+        if not self.sensors:
+            return []
+
+        @callback
+        def _changed(_event: Event | datetime | None = None) -> None:
+            self._schedule()
+
+        self._schedule()
+        return [
+            self.coordinator.async_add_listener(_changed),
+            async_track_state_change_event(
+                self.hass, list(self.sensors.values()), _changed
+            ),
+            async_track_time_interval(self.hass, _changed, CONTROL_INTERVAL),
+        ]
+
+    @callback
+    def _schedule(self) -> None:
+        # A run in progress is left alone: the interval picks up anything it misses.
+        if not self._lock.locked():
+            self.coordinator.config_entry.async_create_task(
+                self.hass, self.async_evaluate(), "melview sensor control"
+            )
+
+    @property
+    def status(self) -> Status:
+        """What sensor control is doing."""
+        if not self.settings.enabled:
+            return Status.DISABLED
+        if self.coordinator.data.power:
+            return Status.RUNNING
+        return Status.STANDBY if self.settings.held else Status.UNIT_OFF
+
+    # Things people do
+
+    async def async_user_command(self, commands: Mapping[str, float]) -> None:
+        """Send a command somebody asked for, which sensor control then respects."""
+        async with self._lock:
+            await self.coordinator.async_send(commands)
+            if commands.get("PW") == 0:
+                self.settings.held = False
+            for zone_id, zone in self.settings.zones.items():
+                if f"Z{zone_id}" in commands:
+                    zone.held = False
+        self.async_changed()
+
+    @callback
+    def async_enable_unit(self, enabled: bool) -> None:
+        """Turn sensor control on or off. Turning it on lets it start the unit."""
+        self.settings.enabled = enabled
+        self.settings.held = enabled and not self.coordinator.data.power
+        self._since.clear()
+        self.async_changed()
+
+    @callback
+    def async_enable_zone(self, zone_id: int, enabled: bool) -> None:
+        """Put a zone under sensor control or take it out."""
+        zone = self.settings.zones[zone_id]
+        zone.enabled = enabled
+        zone.held = enabled and not self._is_open(zone_id)
+        self.async_changed()
+
+    @callback
+    def async_changed(self) -> None:
+        """Save, show and act on changed settings."""
+        self._save()
+        self.coordinator.async_update_listeners()
+
+    # Deciding
+
+    async def async_evaluate(self) -> None:
+        """Look at the unit and the sensors and do what is due."""
+        async with self._lock:
+            before = self.settings.as_dict()
+            try:
+                await self._evaluate()
+            except HomeAssistantError as err:
+                # The timers still stand, so the next run tries again.
+                _LOGGER.warning("Sensor control: %s", err)
+            changed = self.settings.as_dict() != before
+            if changed:
+                self._save()
+                # Still locked, so this only updates the entities.
+                self.coordinator.async_update_listeners()
+
+    async def _evaluate(self) -> None:
+        settings = self.settings
+        state = self.coordinator.data
+        if (
+            not settings.enabled
+            or not self.coordinator.last_update_success
+            or not state.online
+        ):
+            self._since.clear()
+            return
+
+        # Something held that is now seen running was started by somebody else.
+        if state.power and not self.coordinator.is_pending("PW"):
+            settings.held = False
+        for zone_id in self.sensors:
+            if self._is_open(zone_id) and not self.coordinator.is_pending(
+                f"Z{zone_id}"
+            ):
+                settings.zones[zone_id].held = False
+
+        shut: list[int] = []
+        wanted: list[int] = []
+        waiting = False
+        for zone_id in self.sensors:
+            zone = settings.zones[zone_id]
+            is_open = self._is_open(zone_id)
+            satisfied, needs_air = self._demand(zone_id)
+            # An open zone only needs anything if the unit itself is off.
+            can_open = not state.power if is_open else zone.held
+            waiting |= zone.enabled and can_open and needs_air
+            if self._lasted(
+                f"shut {zone_id}",
+                zone.enabled and state.power and is_open and satisfied,
+                zone.shut_after,
+            ):
+                shut.append(zone_id)
+            if self._lasted(
+                f"open {zone_id}",
+                zone.enabled and can_open and needs_air,
+                zone.reopen_after,
+            ):
+                wanted.append(zone_id)
+
+        if state.power:
+            commands: dict[str, float] = {f"Z{z}": 0 for z in shut}
+            commands |= {f"Z{z}": 1 for z in wanted}
+            any_open = any(
+                commands.get(f"Z{z}", self._is_open(z)) for z in self.sensors
+            )
+            stop = self._lasted("off", not any_open and not waiting, settings.off_after)
+            if stop:
+                commands["PW"] = 0
+            if commands:
+                await self.coordinator.async_send(commands)
+            for zone_id in shut:
+                settings.zones[zone_id].held = True
+            if stop:
+                settings.held = True
+                settings.off_since = dt_util.utcnow().isoformat()
+        else:
+            self._since.pop("off", None)
+            if settings.held and wanted and self._rested():
+                # "held" is cleared once the unit and zones are seen to be on.
+                await self.coordinator.async_send(
+                    {"PW": 1} | {f"Z{z}": 1 for z in wanted}
+                )
+
+    def _is_open(self, zone_id: int) -> bool:
+        zone = self.coordinator.data.zones.get(zone_id)
+        return zone is not None and zone.status == ZONE_ON
+
+    def _rested(self) -> bool:
+        if not self.settings.off_since:
+            return True
+        off_since = dt_util.parse_datetime(self.settings.off_since, raise_on_error=True)
+        return dt_util.utcnow() - off_since >= timedelta(minutes=self.settings.min_off)
+
+    def _demand(self, zone_id: int) -> tuple[bool, bool]:
+        """Return (at the threshold, past the restart margin) for a zone.
+
+        Between the two, or with no reading, or in a mode that neither heats nor
+        cools, both are False and the zone is left as it is.
+        """
+        temperature = self.zone_temperature(zone_id)
+        state = self.coordinator.data
+        mode = state.mode
+        if mode == MODE_AUTO:
+            # Which way auto is running: 3 is cooling, 1 or 2 heating.
+            mode = {1: MODE_HEAT, 2: MODE_HEAT, 3: MODE_COOL}.get(state.auto_mode, 0)
+        if temperature is None or mode not in (MODE_HEAT, MODE_COOL):
+            return False, False
+        zone = self.settings.zones[zone_id]
+        drift = temperature - zone.threshold
+        if mode == MODE_HEAT:
+            drift = -drift
+        return drift <= 0, drift >= zone.margin
+
+    def zone_temperature(self, zone_id: int) -> float | None:
+        """Read a zone's sensor, in °C."""
+        if (state := self.hass.states.get(self.sensors[zone_id])) is None:
+            return None
+        try:
+            return TemperatureConverter.convert(
+                float(state.state),
+                state.attributes.get(
+                    ATTR_UNIT_OF_MEASUREMENT, UnitOfTemperature.CELSIUS
+                ),
+                UnitOfTemperature.CELSIUS,
+            )
+        except (ValueError, HomeAssistantError):
+            return None
+
+    def _lasted(self, key: str, condition: bool, minutes: float) -> bool:
+        """Whether a condition has now been true for this many minutes."""
+        if not condition:
+            self._since.pop(key, None)
+            return False
+        since = self._since.setdefault(key, dt_util.utcnow())
+        return dt_util.utcnow() - since >= timedelta(minutes=minutes)

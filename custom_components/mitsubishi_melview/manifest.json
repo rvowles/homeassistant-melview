@@ -1,0 +1,14 @@
+{
+  "domain": "mitsubishi_melview",
+  "name": "Mitsubishi MelView",
+  "codeowners": [],
+  "config_flow": true,
+  "dependencies": [
+    "frontend",
+    "http"
+  ],
+  "integration_type": "hub",
+  "iot_class": "cloud_polling",
+  "requirements": [],
+  "version": "0.2.0"
+}
