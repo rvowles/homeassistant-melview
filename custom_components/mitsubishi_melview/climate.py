@@ -51,7 +51,7 @@ class MelViewClimate(MelViewEntity, ClimateEntity):
 
     _attr_name = None
     _attr_translation_key = "unit"
-    _attr_temperature_unit = UnitOfTemperature.CELSIUS
+    _attr_native_temperature_unit = UnitOfTemperature.CELSIUS
 
     def __init__(self, control: SensorControl) -> None:
         """Set up what this unit can do."""
@@ -85,12 +85,12 @@ class MelViewClimate(MelViewEntity, ClimateEntity):
         return HVAC_MODES.get(state.mode) if state.power else HVACMode.OFF
 
     @property
-    def current_temperature(self) -> float | None:
+    def native_current_temperature(self) -> float | None:
         """Temperature measured by the unit."""
         return self.coordinator.data.room_temp
 
     @property
-    def target_temperature(self) -> float | None:
+    def native_target_temperature(self) -> float | None:
         """Temperature the unit is set to."""
         return self.coordinator.data.target_temp
 

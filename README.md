@@ -17,7 +17,10 @@ Units reported as Lossnay ventilation or hot water are left out.
 
 ## Install
 
-You need a recent Home Assistant (it was built and tested on 2026.10).
+**You need Home Assistant 2026.11 or later** (tested on 2026.12). That release renamed the settings a
+thermostat uses for its temperatures, and this integration uses the new names. On an older version the
+thermostat does not work, so update Home Assistant first, or use version 0.5.0 of this integration
+(commit `0b13de1`).
 
 1. Copy the folder `custom_components/mitsubishi_melview` into the `custom_components`
    folder beside your `configuration.yaml`. Create that folder if there is none.
@@ -409,6 +412,9 @@ card causes none, and room sensors only do when sensor control has something to 
 ```bash
 pip install -r requirements_test.txt
 ```
+
+`requirements_test.txt` still installs Home Assistant 2026.10, the last version its test plugin supports.
+The integration needs 2026.11, so tests that use the thermostat fail there.
 
 ```bash
 pytest
