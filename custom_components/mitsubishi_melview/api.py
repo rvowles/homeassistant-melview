@@ -199,8 +199,14 @@ class MelViewClient:
             await self._login()
 
     @asynccontextmanager
-    async def _allowed(self, command: bool = False) -> AsyncIterator[None]:
-        """Do one exchange at a time, if it may be done now, and note how it went."""
+    async def _allowed(
+        self, command: bool = False, proof: bool = False
+    ) -> AsyncIterator[None]:
+        """Do one exchange at a time, if it may be done now, and note how it went.
+
+        Only a success that is proof the units work ends a run of failures. Signing in
+        can go well while everything else is down.
+        """
         async with self._lock:
             if self._rejected:
                 # Asking again with the same password is useless and could lock the
@@ -217,7 +223,8 @@ class MelViewClient:
             except MelViewError:
                 self._throttle.failed(self._retry_after)
                 raise
-            self._throttle.succeeded()
+            if proof:
+                self._throttle.succeeded()
 
     async def _login(self) -> None:
         status, data = await self._send(
@@ -266,7 +273,10 @@ class MelViewClient:
         return data
 
     async def _request(self, path: str, payload: dict[str, Any] | None = None) -> Any:
-        async with self._allowed(command=bool(payload and "commands" in payload)):
+        async with self._allowed(
+            command=bool(payload and "commands" in payload),
+            proof=path == "unitcommand.aspx",
+        ):
             status, data = await self._send(path, payload)
             if status in SESSION_EXPIRED:
                 await self._login()

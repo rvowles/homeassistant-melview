@@ -143,10 +143,20 @@ class MelViewClimate(MelViewEntity, ClimateEntity):
 
     async def async_set_temperature(self, **kwargs: Any) -> None:
         """Set the temperature, and the mode if one is given."""
-        if (mode := kwargs.get(ATTR_HVAC_MODE)) is not None:
-            await self.async_set_hvac_mode(mode)
-        if (temperature := kwargs.get(ATTR_TEMPERATURE)) is not None:
-            await self.control.async_user_command({"TS": temperature})
+        mode = kwargs.get(ATTR_HVAC_MODE)
+        temperature = kwargs.get(ATTR_TEMPERATURE)
+        if mode == HVACMode.OFF:
+            await self.async_turn_off()
+            return
+        commands: dict[str, float] = {}
+        if mode is not None:
+            commands |= {"PW": 1, "MD": MODE_CODES[mode]}
+        if temperature is not None:
+            commands["TS"] = temperature
+        if commands:
+            await self.control.async_user_command(
+                commands, by_person=not is_automation(self.hass, self._context)
+            )
 
     async def async_set_fan_mode(self, fan_mode: str) -> None:
         """Set the fan speed."""

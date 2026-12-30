@@ -19,6 +19,9 @@
         "state": {
           "on": "mdi:hand-back-right"
         }
+      },
+      "follow": {
+        "default": "mdi:home-thermometer"
       }
     },
     "number": {

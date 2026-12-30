@@ -40,6 +40,7 @@ views:
             title: Sensor control
             entities:
               - switch.ducted_sensor_control
+              - switch.ducted_follow_the_rooms
               - sensor.ducted_sensor_control_status
               - number.ducted_living_threshold
               - number.ducted_bedroom_threshold

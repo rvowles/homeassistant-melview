@@ -32,6 +32,12 @@ FRESH = timedelta(seconds=75)
 CONTROL_INTERVAL = timedelta(seconds=30)
 # Sensor control sends a unit no more than one command in this time, failed or not.
 CONTROL_SPACING = timedelta(seconds=60)
+# "Follow the rooms" sets the unit this many degrees past its own reading, and again once
+# that is out by FOLLOW_DRIFT.
+FOLLOW_GAP = 2
+FOLLOW_DRIFT = 1
+# Minutes without an open room to follow before the original temperature is put back.
+FOLLOW_LINGER = 2
 # After a command, read the unit again this soon.
 CONFIRM_DELAY = 10
 # How long to believe a command we sent over what the cloud still reports.

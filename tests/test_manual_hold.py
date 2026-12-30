@@ -234,7 +234,7 @@ async def solar(hass, cloud, unit, room, wait):
     return _sun
 
 
-START = ["PW1,MD3", "TS21"]
+START = ["PW1,MD3,TS21"]
 
 
 async def test_solar_starts_and_stops(hass, cloud, solar, wait) -> None:

@@ -13,6 +13,11 @@ The rules:
 Sensor control only reopens what it shut and only restarts what it stopped ("held"
 below), so anything a person turns off stays off.
 
+The unit itself only knows its own sensor, and idles once that reaches the set
+temperature, however hot the rooms are. "Follow the rooms" therefore keeps the set
+temperature a little past the unit's own reading while a mapped room is open, and puts
+the original back afterwards.
+
 The manual hold is separate, and is there for automations as well: when a person turns
 the unit off, by whatever means, the hold is on until a set time of day. Nothing here
 starts the unit during a hold, and automations can check it before they do.
@@ -22,6 +27,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
 from collections.abc import Mapping
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, time, timedelta
@@ -42,6 +48,9 @@ from homeassistant.util.unit_conversion import TemperatureConverter
 from .const import (
     CONTROL_INTERVAL,
     CONTROL_SPACING,
+    FOLLOW_DRIFT,
+    FOLLOW_GAP,
+    FOLLOW_LINGER,
     MIN_HOLD,
     MODE_AUTO,
     MODE_COOL,
@@ -76,6 +85,13 @@ class UnitSettings:
     off_since: str | None = None
     off_after: float = 2
     min_off: float = 10
+    # Follow the rooms: whether it is wanted, and whether a person has since chosen a
+    # temperature, which then stands until the unit next starts.
+    follow: bool = False
+    follow_paused: bool = False
+    # While following: the temperature to put back, and the one last sent.
+    follow_from: float | None = None
+    follow_sent: float | None = None
     # Whether the unit was last seen on. Cleared when it is told to turn off, so if this
     # is set and the unit is off, somebody turned it off at the wall or in the app.
     seen_on: bool = False
@@ -140,6 +156,8 @@ class SensorControl:
         self._lock = asyncio.Lock()
         self._cancel_hold_end: CALLBACK_TYPE | None = None
         self._last_sent: datetime | None = None
+        # The last temperature sent got no answer, so it may not have arrived.
+        self._follow_unsure = False
         for zone_id in self.sensors:
             settings.zones.setdefault(zone_id, ZoneSettings())
 
@@ -297,9 +315,15 @@ class SensorControl:
         """
         async with self._lock:
             power = commands.get("PW")
+            was_on = self.coordinator.data.power
             if power == 0:
                 self.settings.seen_on = False
+                commands = self._with_original_temperature(commands)
             await self.coordinator.async_send(commands)
+            if "TS" in commands:
+                self._forget_original_temperature()
+                if power is None and was_on and by_person:
+                    self.settings.follow_paused = True
             if power == 0:
                 self.settings.held = False
             if power == 1 or (power == 0 and by_person):
@@ -315,6 +339,13 @@ class SensorControl:
         self.settings.enabled = enabled
         self.settings.held = enabled and not self.coordinator.data.power
         self._since.clear()
+        self.async_changed()
+
+    @callback
+    def async_enable_follow(self, enabled: bool) -> None:
+        """Turn following the rooms on or off."""
+        self.settings.follow = enabled
+        self.settings.follow_paused = False
         self.async_changed()
 
     @callback
@@ -353,13 +384,14 @@ class SensorControl:
         """Do what is due. Return True if the unit was read again first instead."""
         settings = self.settings
         state = self.coordinator.data
-        if (
-            not settings.enabled
-            or not self.coordinator.last_update_success
-            or not state.online
-        ):
+        if not self.coordinator.last_update_success or not state.online:
             self._since.clear()
             return False
+        if not state.power:
+            settings.follow_paused = False
+        if not settings.enabled:
+            self._since.clear()
+            return state.power and await self._send_running({}, self._follow())
 
         # Something held that is now seen running was started by somebody else.
         if state.power and not self.coordinator.is_pending("PW"):
@@ -400,20 +432,9 @@ class SensorControl:
                 commands.get(f"Z{z}", self._is_open(z)) for z in self.sensors
             )
             stop = self._lasted("off", not any_open and not waiting, settings.off_after)
-            if not (commands or stop) or not self._may_send():
-                return False
-            if await self._read_again():
-                return True
-            # Noted before sending: if the answer gets lost the unit may still have
-            # acted. If it has not, it is seen to be on and this is undone.
-            for zone_id in shut:
-                settings.zones[zone_id].held = True
             if stop:
                 commands["PW"] = 0
-                settings.held = True
-                settings.seen_on = False
-                settings.off_since = dt_util.utcnow().isoformat()
-            await self.coordinator.async_send(commands)
+            return await self._send_running(commands, self._follow())
         else:
             self._since.pop("off", None)
             if (
@@ -431,6 +452,103 @@ class SensorControl:
                 )
 
         return False
+
+    async def _send_running(
+        self, commands: dict[str, float], temperature: float | None
+    ) -> bool:
+        """Send what is due to a running unit. Return True if it was read again instead."""
+        settings = self.settings
+        if not (commands or temperature is not None) or not self._may_send():
+            return False
+        if await self._read_again():
+            return True
+        # Noted before sending: if the answer gets lost the unit may still have acted.
+        # If it has not, it is seen to be on and this is undone.
+        for code, value in commands.items():
+            if code.startswith("Z") and not value:
+                settings.zones[int(code[1:])].held = True
+        if "PW" in commands:
+            commands = self._with_original_temperature(commands)
+            settings.held = True
+            settings.seen_on = False
+            settings.off_since = dt_util.utcnow().isoformat()
+        elif temperature is not None:
+            commands["TS"] = temperature
+            if temperature != settings.follow_from:
+                if settings.follow_from is None:
+                    settings.follow_from = self.coordinator.data.target_temp
+                settings.follow_sent = temperature
+        self._follow_unsure = "TS" in commands
+        await self.coordinator.async_send(commands)
+        self._follow_unsure = False
+        if "TS" in commands and commands["TS"] == settings.follow_from:
+            self._forget_original_temperature()
+        return False
+
+    # Following the rooms
+
+    def _with_original_temperature(
+        self, commands: Mapping[str, float]
+    ) -> dict[str, float]:
+        """Add putting the original temperature back, if it was changed."""
+        if self.settings.follow_from is None:
+            return dict(commands)
+        return {"TS": self.settings.follow_from, **commands}
+
+    def _forget_original_temperature(self) -> None:
+        self.settings.follow_from = self.settings.follow_sent = None
+
+    def _follow(self) -> float | None:
+        """Return the temperature the running unit has to be set to, if any."""
+        settings = self.settings
+        state = self.coordinator.data
+        if self.coordinator.is_pending("TS") or state.target_temp is None:
+            return None
+        original = settings.follow_from
+        if original is not None and state.target_temp != settings.follow_sent:
+            # Changed at the wall or in the app, unless our own command got lost.
+            settings.follow_paused = not (
+                self._follow_unsure and state.target_temp == original
+            )
+            self._forget_original_temperature()
+            return None
+
+        wanted = settings.enabled and settings.follow and not settings.follow_paused
+        if not (
+            wanted
+            and state.mode in (MODE_HEAT, MODE_COOL)
+            and state.room_temp is not None
+            and any(
+                settings.zones[z].enabled
+                and self._is_open(z)
+                and self.zone_temperature(z) is not None
+                for z in self.sensors
+            )
+        ):
+            if original is None:
+                return None
+            # Not at once, as a sensor can drop out for a moment.
+            done = self._lasted("unfollow", True, FOLLOW_LINGER)
+            return original if done or not wanted else None
+        self._since.pop("unfollow", None)
+
+        info = self.coordinator.info
+        step = 0.5 if info.half_degrees else 1
+        if original is None:
+            original = state.target_temp
+        # Never less than what the person asked for.
+        if state.mode == MODE_COOL:
+            target = math.floor((state.room_temp - FOLLOW_GAP) / step) * step
+            target = min(target, original)
+        else:
+            target = math.ceil((state.room_temp + FOLLOW_GAP) / step) * step
+            target = max(target, original)
+        if limits := info.limits.get(state.mode):
+            target = min(max(target, limits[0]), limits[1])
+        change = abs(target - state.target_temp)
+        if change == 0 or (settings.follow_from is not None and change < FOLLOW_DRIFT):
+            return None
+        return target
 
     async def _read_again(self) -> bool:
         """Read the unit again if what is known is old.

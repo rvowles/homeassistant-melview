@@ -24,7 +24,7 @@ async def async_setup_entry(
         entities += [ZoneSwitch(control, z) for z in control.coordinator.info.zones]
         entities.append(ManualHoldSwitch(control))
         if control.sensors:
-            entities.append(UnitControlSwitch(control))
+            entities += [UnitControlSwitch(control), FollowSwitch(control)]
         entities += [ZoneControlSwitch(control, z) for z in control.sensors]
     async_add_entities(entities)
 
@@ -119,6 +119,39 @@ class UnitControlSwitch(SettingEntity, SwitchEntity):
     async def async_turn_off(self, **kwargs: Any) -> None:
         """Stop sensor control."""
         self.control.async_enable_unit(False)
+
+
+class FollowSwitch(SettingEntity, SwitchEntity):
+    """Keeps the unit going for as long as an open room needs it."""
+
+    _attr_translation_key = "follow"
+
+    def __init__(self, control: SensorControl) -> None:
+        """Set up the switch."""
+        super().__init__(control, "follow")
+
+    @property
+    def is_on(self) -> bool:
+        """Whether following is wanted."""
+        return self.control.settings.follow
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        """What following is doing."""
+        settings = self.control.settings
+        return {
+            "following": settings.follow_from is not None,
+            "original_temperature": settings.follow_from,
+            "paused_by_hand": settings.follow_paused,
+        }
+
+    async def async_turn_on(self, **kwargs: Any) -> None:
+        """Start following."""
+        self.control.async_enable_follow(True)
+
+    async def async_turn_off(self, **kwargs: Any) -> None:
+        """Stop following and put the original temperature back."""
+        self.control.async_enable_follow(False)
 
 
 class ZoneControlSwitch(SettingEntity, SwitchEntity):

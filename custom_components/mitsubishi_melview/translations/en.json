@@ -82,6 +82,9 @@
       },
       "manual_hold": {
         "name": "Manual hold"
+      },
+      "follow": {
+        "name": "Follow the rooms"
       }
     },
     "number": {

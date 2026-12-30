@@ -142,7 +142,13 @@ def _remove_unmapped_entities(hass: HomeAssistant, entry: MelViewConfigEntry) ->
         if not control.sensors:
             gone |= {
                 f"{unit}_{key}"
-                for key in ("control", "control_status", "off_after", "min_off")
+                for key in (
+                    "control",
+                    "control_status",
+                    "follow",
+                    "off_after",
+                    "min_off",
+                )
             }
         for zone in control.coordinator.info.zones:
             if zone not in control.sensors:

@@ -248,10 +248,12 @@ async def test_wrong_password_is_tried_once(hass, cloud, seconds) -> None:
 
 
 async def test_reloading_does_not_get_around_the_pause(
-    hass, cloud, unit, seconds
+    hass, cloud, unit, freezer, seconds
 ) -> None:
     cloud.broken["unitcommand.aspx"] = 503
-    await seconds(1200)
+    await seconds(1200, step=5)
+    # Past the pause, so that one reload gets through, with a sign-in that works.
+    freezer.tick(601)
     cloud.requests.clear()
     for _ in range(20):
         await hass.config_entries.async_reload(unit.entry_id)

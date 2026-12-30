@@ -61,6 +61,7 @@ With mapped zones there is also:
 | Entity | What it is | Starts at |
 |---|---|---|
 | `switch.ducted_sensor_control` | Sensor control for the whole unit | on |
+| `switch.ducted_follow_the_rooms` | Keeps the unit going until the rooms are done, see [Follow the rooms](#follow-the-rooms) | off |
 | `sensor.ducted_sensor_control_status` | Running, standby, held off by hand, turned off or disabled | |
 | `number.ducted_bedroom_threshold` | Temperature at which the zone has had enough | 22 °C |
 | `number.ducted_bedroom_restart_margin` | How far past the threshold before it reopens | 1 °C |
@@ -97,7 +98,8 @@ Things worth knowing:
   a sensor is open. Give every zone you care about a sensor.
 - **All mapped zones shut always means off**, even if you shut them yourself.
 - **Set the unit's own temperature past your thresholds**, for instance 20 °C when cooling to
-  22 °C. Otherwise the unit can idle, satisfied, before the rooms are.
+  22 °C, or turn on [Follow the rooms](#follow-the-rooms). Otherwise the unit can idle, satisfied,
+  before the rooms are.
 - **If a sensor has no reading**, its zone is left as it is.
 - **Remove the rules in the Wi-Fi Control app** that switch the same unit. They run in the cloud
   and would work against this.
@@ -105,6 +107,24 @@ Things worth knowing:
 If the unit has a spill zone, it opens that zone itself when all others are shut. The switch then
 still shows off, with the attribute `spill_open` set, and the zone counts as open in
 `sensor.ducted_open_zones`.
+
+## Follow the rooms
+
+The unit only knows its own temperature sensor. Once that reaches the set temperature the unit idles,
+even if the bedroom is still hot. With `switch.ducted_follow_the_rooms` on, sensor control sees to it
+that this does not happen:
+
+- While a mapped zone is open, the unit is kept set about 2 °C below its own reading when cooling, or
+  above it when heating, within what the unit allows. It is never set to less than you asked for.
+- When the rooms are done and the unit turns off, your own temperature is put back.
+- **If you change the temperature while the unit runs**, yours stands until the unit next starts.
+
+It works in cool and heat, not in auto. While it is at work the thermostat shows the temperature it
+chose; yours is in the switch's attribute `original_temperature`.
+
+**Give every room you use a sensor first.** A zone without one keeps getting air for as long as any
+other room needs it, and no longer stops when the unit is satisfied. The room the unit takes its air
+from can cool a little too, even with its zone shut.
 
 ## Manual hold
 
@@ -147,12 +167,24 @@ services > Helpers** with the device class *Power*, the unit W and this template
 {{ -(states('sensor.grid_power') | float) }}
 ```
 
-1. Copy the folder `blueprints/automation/mitsubishi_melview` into `blueprints/automation` beside
-   your `configuration.yaml`.
+**With a home battery**, the meter alone is not enough: the battery takes spare power before any is
+exported, and hides a lack of it by discharging. Use a template like this one, for a grid sensor that
+is above 0 while exporting and a battery sensor that is above 0 while charging. It always counts
+discharging as a shortage, and counts charging as spare only once the battery is 80% full, so that the
+battery comes first:
+
+```jinja
+{% set grid = states('sensor.grid_power') | float %}
+{% set battery = states('sensor.battery_power') | float %}
+{% set level = states('sensor.battery_level') | float %}
+{{ grid + (battery if battery < 0 or level >= 80 else 0) }}
+```
+
+1. Go to **Settings > Automations & scenes > Blueprints > Import blueprint** and enter
+   `https://github.com/rvowles/homeassistant-melview/blob/main/blueprints/automation/mitsubishi_melview/solar.yaml`.
 2. Create a **Toggle** helper, for instance "Solar started the aircon". The automation uses it to
    remember that it started the unit.
-3. Go to **Settings > Automations & scenes > Blueprints**. If **Air conditioner on spare solar
-   power** is not there, restart Home Assistant. Select it and fill in the form.
+3. Back under **Blueprints**, select **Air conditioner on spare solar power** and fill in the form.
 
 | Setting | Starts at | What it does |
 |---|---|---|
