@@ -9,7 +9,7 @@ A Home Assistant integration for Mitsubishi Electric air conditioners that use t
 - **sensor control**: temperature sensors in the rooms open and shut their zones, turn the
   unit off when all of those zones are shut, and turn it back on when a room needs it;
 - a **manual hold**, so that automations do not turn the unit back on after somebody turned it off;
-- a ready-made automation that runs the unit on spare solar power.
+- ready-made automations that run the unit on spare solar power, and at night from a home battery.
 
 ![A dashboard with the thermostat, rooms with their temperatures, a manual hold and solar](docs/images/dashboard.png)
 
@@ -214,6 +214,9 @@ It goes up and down in steps:
 3. **Fan low again**, when power runs short.
 4. **Off**, if it stays short.
 
+It also looks again every 5 minutes, in case everything was right before it was switched on. It then
+starts after the usual 10 minutes of enough spare power, so within about 15 minutes.
+
 - **How much the fan saves depends on the unit.** The Table view of the power card shows it for yours. To
   go without steps, enter the same fan mode twice.
 - **A fan speed you choose is left alone**, if it is neither of the two.
@@ -224,6 +227,47 @@ It goes up and down in steps:
   that.
 - **With sensor control**, rooms still open and shut their zones. If they pause the unit, it only
   restarts while there is sun.
+
+## Give the night its own rooms and battery limit
+
+[night.yaml](blueprints/automation/mitsubishi_melview/night.yaml) is a second blueprint, for homes with
+a battery. It needs [sensor control](#how-sensor-control-behaves).
+
+- **When the night starts**, it opens and shuts the zones you chose for the night and ends a manual hold
+  from the day. If one of those rooms is above its threshold, it turns the unit on to cool.
+- **During the night**, sensor control works as always, with the same thresholds: it shuts each room when
+  it is cool, turns the unit off when all are, and restarts it when a room warms up.
+- **When the battery is down to your limit**, the unit turns off. It only starts again that night if the
+  battery is 5% above the limit.
+- **When the night ends**, it turns the unit off and sets the zones for the day.
+
+First create these helpers under **Settings > Devices & services > Helpers**:
+
+| Helper | How many | For instance |
+|---|---|---|
+| Toggle | Two for each zone | "Bedroom by day", "Bedroom at night" |
+| Toggle | Two, for the automation's memory | "Night zones set", "Running for the night" |
+| Date and time, with only a time | Two | "Night starts at" 22:00, "Night ends at" 06:00 |
+| Number, 0 to 100% | One | "Night battery limit" 30 |
+
+Then import the blueprint from
+`https://github.com/rvowles/homeassistant-melview/blob/main/blueprints/automation/mitsubishi_melview/night.yaml`
+and fill in the form. Under **Rooms**, add each zone with its two toggles, its temperature sensor and its
+threshold. Put the helpers on a dashboard to change them there.
+
+- **The toggles are used when the night starts and ends.** To open or shut a zone now, use the zone's own
+  switch.
+- **A zone without a sensor** does not start the unit, and stays open while other rooms are cooling. Open
+  only such zones and the unit turns off after 2 minutes.
+- **A unit that is on at night belongs to the night**, whoever turned it on and whenever. The battery
+  limit and the end of the night turn it off. Below the limit it turns off again within seconds. To let
+  it run on, switch the automation off.
+- **If somebody turns the unit off during the night**, the manual hold keeps it off. End
+  the night no later than the hold ends, or the unit can start again in between.
+- **You can move the start or end at any time**, also to before now. It acts after 10 seconds.
+- **It looks again every 5 minutes**, so it also works when you switch it on in the middle of the night.
+- **Below the limit the house keeps using the battery** as usual. Only the air conditioner stops.
+- **With the solar automation**, choose that one's toggle helper too, so that the night can take over.
 
 ## Graph zones and fan against power
 

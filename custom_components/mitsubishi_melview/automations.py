@@ -1,5 +1,6 @@
 """Tells what automations do from what people do."""
 
+import asyncio
 from collections import OrderedDict
 
 from homeassistant.components.automation import EVENT_AUTOMATION_TRIGGERED
@@ -27,7 +28,9 @@ def async_watch_automations(hass: HomeAssistant) -> None:
     hass.bus.async_listen(EVENT_AUTOMATION_TRIGGERED, _triggered)
 
 
-@callback
-def is_automation(hass: HomeAssistant, context: Context | None) -> bool:
+async def async_is_automation(hass: HomeAssistant, context: Context | None) -> bool:
     """Whether an action came from an automation, or a script or scene it ran."""
+    # An automation that reacts to a state change can act before Home Assistant has told
+    # anybody that it runs. That happens as soon as it has to wait for something.
+    await asyncio.sleep(0)
     return context is not None and context.id in hass.data[RUNS]

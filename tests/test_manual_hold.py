@@ -178,6 +178,28 @@ async def test_only_automations_do_not_hold(hass, unit) -> None:
     assert hold(hass) == "on"
 
 
+async def test_automation_that_acts_at_once_does_not_hold(hass, cloud, unit) -> None:
+    """Triggered by a state change, it can act before it is announced."""
+    assert await async_setup_component(
+        hass,
+        "automation",
+        {
+            "automation": {
+                "triggers": {"trigger": "state", "entity_id": "sensor.char_siu"},
+                "actions": {
+                    "action": "climate.turn_off",
+                    "target": {"entity_id": CLIMATE},
+                },
+            }
+        },
+    )
+    await hass.async_block_till_done()
+    hass.states.async_set("sensor.char_siu", "ready")
+    await settle(hass)
+    assert cloud.commands == ["PW0"]
+    assert hold(hass) == "off"
+
+
 # The solar automation
 
 
@@ -185,6 +207,14 @@ async def test_only_automations_do_not_hold(hass, unit) -> None:
 def solar_inputs(request):
     """Extra blueprint inputs, for tests that need them."""
     return getattr(request, "param", {})
+
+
+@pytest.fixture(autouse=True)
+async def automations_off(hass):
+    """Stop the recheck's clock at the end, which would otherwise outlive the test."""
+    yield
+    for automation in hass.states.async_entity_ids("automation"):
+        await call(hass, "automation", "turn_off", automation)
 
 
 async def add_solar(hass, started=False, inputs=None) -> None:
@@ -460,3 +490,86 @@ async def test_solar_does_not_guess_the_battery(
     solar(5000)
     await wait(40)
     assert cloud.commands == []
+
+
+@pytest.fixture
+async def late(hass, solar):
+    """The automation, switched off. Returns a way to switch it on."""
+    (automation,) = hass.states.async_entity_ids("automation")
+    await call(hass, "automation", "turn_off", automation)
+
+    async def _on():
+        await call(hass, "automation", "turn_on", automation)
+        return automation
+
+    return _on
+
+
+async def test_solar_starts_when_switched_on_in_the_sun(
+    hass, cloud, solar, late, wait
+) -> None:
+    """Nothing changes any more, yet everything is right."""
+    solar(3000)
+    await wait(20)
+    await late()
+    # Still 10 minutes of sun first, which it cannot know about from before.
+    await wait(9)
+    assert onoff(cloud) == []
+    await wait(8)
+    assert onoff(cloud) == START
+    assert hass.states.get(STARTED).state == "on"
+    await wait(30)
+    assert cloud.commands == [*START, "FS2", "FS0"]
+
+
+async def test_solar_looks_again_after_a_cloud(cloud, solar, late, wait) -> None:
+    solar(3000)
+    await late()
+    await wait(8)
+    solar(1000)
+    await wait(1)
+    solar(3000)
+    await wait(9)
+    assert onoff(cloud) == []
+    await wait(8)
+    assert onoff(cloud) == START
+
+
+@pytest.mark.parametrize("why", ["hold", "cool", "dark"])
+async def test_solar_looks_again_in_vain(
+    hass, cloud, room, solar, late, wait, why
+) -> None:
+    """It does not start, nor fill the logbook with runs that do nothing."""
+    solar(1000 if why == "dark" else 3000)
+    if why == "hold":
+        await call(hass, "switch", "turn_on", HOLD)
+    if why == "cool":
+        room("isaan", 23)
+    automation = await late()
+    await wait(40)
+    assert cloud.commands == []
+    assert hass.states.get(automation).attributes["last_triggered"] is None
+
+
+async def test_solar_looks_again_but_a_person_was_first(
+    hass, cloud, solar, late, wait
+) -> None:
+    """Turned on by hand during the wait: not ours to run or to turn off."""
+    solar(3000)
+    await late()
+    await wait(7)
+    await call(hass, "climate", "turn_on", CLIMATE)
+    await wait(20)
+    assert "PW1,MD3,TS21" not in cloud.commands
+    assert hass.states.get(STARTED).state == "off"
+
+
+@pytest.mark.parametrize("solar_inputs", [{"enough_for": 60}], indirect=True)
+async def test_solar_rechecks_do_not_pile_up(hass, cloud, solar, late, wait) -> None:
+    """Too many at once would leave no room for the run that turns the unit off."""
+    solar(3000)
+    automation = await late()
+    await wait(40)
+    assert hass.states.get(automation).attributes["current"] == 1
+    await wait(27)
+    assert onoff(cloud) == START

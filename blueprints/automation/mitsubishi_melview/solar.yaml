@@ -146,13 +146,25 @@ max: 10
 max_exceeded: silent
 
 trigger_variables:
+  climate: !input climate
+  hold: !input hold
+  started: !input started
+  room: !input room
+  hot: !input hot
+  spare: !input spare
+  enough: !input enough
   battery: !input battery
   battery_min: !input battery_min
 
 variables:
   climate: !input climate
+  hold: !input hold
   started: !input started
+  room: !input room
+  hot: !input hot
   spare: !input spare
+  enough: !input enough
+  enough_for: !input enough_for
   battery: !input battery
   battery_min: !input battery_min
   short: !input short
@@ -180,6 +192,15 @@ triggers:
     from: "on"
     to: "off"
     id: start
+  # The triggers above need something to change. If everything was right already, for instance
+  # when this automation is switched on in full sun, only looking again every 5 minutes helps.
+  - trigger: template
+    value_template: >
+      {{ now().minute % 5 == 0
+         and is_state(climate, 'off') and is_state(hold, 'off') and is_state(started, 'off')
+         and states(room) | float(-999) > hot and states(spare) | float(-99999) > enough
+         and (battery | length == 0 or states(battery) | float(0) >= battery_min) }}
+    id: recheck
 
   - trigger: numeric_state
     entity_id: !input spare
@@ -229,7 +250,10 @@ actions:
   - choose:
       - conditions:
           - condition: trigger
-            id: start
+            id: [start, recheck]
+          # One recheck at a time, or they pile up while waiting.
+          - condition: template
+            value_template: "{{ trigger.id != 'recheck' or this.attributes.current | default(0) == 0 }}"
           - condition: state
             entity_id: !input hold
             state: "off"
@@ -249,6 +273,16 @@ actions:
             condition: template
             value_template: "{{ battery | length == 0 or states(battery) | float(0) >= battery_min }}"
         sequence:
+          # A recheck cannot know how long there has been enough, so it watches for that long
+          # and gives up as soon as anything is no longer right. The others do not wait.
+          - wait_template: >
+              {{ not (is_state(climate, 'off') and is_state(hold, 'off') and is_state(started, 'off')
+                 and states(room) | float(-999) > hot and states(spare) | float(-99999) > enough
+                 and (battery | length == 0 or states(battery) | float(0) >= battery_min)) }}
+            timeout:
+              minutes: "{{ enough_for if trigger.id == 'recheck' else 0 }}"
+          - condition: template
+            value_template: "{{ not wait.completed }}"
           - action: climate.set_temperature
             target: { entity_id: !input climate }
             data:

@@ -1,0 +1,379 @@
+blueprint:
+  name: Air conditioner at night
+  description: >
+    Gives a MelView air conditioner its own zones at night, and cools those rooms from the
+    home battery until they are cool or the battery is down to a limit. Sensor control shuts
+    each room at its own temperature and pauses the unit as usual. Whoever turns the unit on
+    at night, the battery limit and the morning turn it off. The morning also sets the zones
+    for the day.
+
+
+    Create the helpers first, under Settings > Devices & services > Helpers.
+  domain: automation
+  homeassistant:
+    min_version: 2026.11.0
+  input:
+    climate:
+      name: Air conditioner
+      selector:
+        entity:
+          filter:
+            - integration: mitsubishi_melview
+              domain: climate
+    hold:
+      name: Manual hold
+      description: The Manual hold switch of the same air conditioner.
+      selector:
+        entity:
+          filter:
+            - integration: mitsubishi_melview
+              domain: switch
+    rooms:
+      name: Rooms
+      description: >
+        Every zone that night hours may open or shut. A zone that is not here is left alone.
+      selector:
+        object:
+          multiple: true
+          label_field: zone
+          fields:
+            zone:
+              label: Zone
+              required: true
+              selector:
+                entity:
+                  filter:
+                    - integration: mitsubishi_melview
+                      domain: switch
+            by_day:
+              label: Toggle helper, open by day
+              required: true
+              selector:
+                entity:
+                  filter:
+                    - domain: input_boolean
+            at_night:
+              label: Toggle helper, open at night
+              required: true
+              selector:
+                entity:
+                  filter:
+                    - domain: input_boolean
+            temperature:
+              label: Room temperature
+              selector:
+                entity:
+                  filter:
+                    - domain: sensor
+                      device_class: temperature
+            limit:
+              label: The zone's threshold
+              selector:
+                entity:
+                  filter:
+                    - integration: mitsubishi_melview
+                      domain: number
+    from:
+      name: Night starts at
+      description: A date and time helper with only a time.
+      selector:
+        entity:
+          filter:
+            - domain: input_datetime
+    until:
+      name: Night ends at
+      description: A date and time helper with only a time. No later than the manual hold ends.
+      selector:
+        entity:
+          filter:
+            - domain: input_datetime
+    battery:
+      name: Battery level
+      selector:
+        entity:
+          filter:
+            - domain: sensor
+              device_class: battery
+    floor:
+      name: Battery limit
+      description: A number helper in %. At this level the unit is turned off.
+      selector:
+        entity:
+          filter:
+            - domain: input_number
+    night_on:
+      name: Toggle helper, night zones set
+      description: Remembers that the zones are set for the night.
+      selector:
+        entity:
+          filter:
+            - domain: input_boolean
+    started:
+      name: Toggle helper, running for the night
+      description: Remembers that the unit runs for the night.
+      selector:
+        entity:
+          filter:
+            - domain: input_boolean
+    solar_started:
+      name: Toggle helper of the solar automation
+      description: >
+        Leave empty if you do not use it. Lets the night take over a unit that solar started.
+      default: []
+      selector:
+        entity:
+          filter:
+            - domain: input_boolean
+    temperature:
+      name: Set the unit to
+      default: 21
+      selector:
+        number: { min: 16, max: 31, step: 0.5, unit_of_measurement: "°C", mode: box }
+    fan:
+      name: Fan when starting
+      description: A fan mode of this air conditioner, such as low.
+      default: low
+      selector:
+        text:
+
+# One after the other, so that each run sees what the last one did.
+mode: queued
+max: 10
+max_exceeded: silent
+
+trigger_variables:
+  climate: !input climate
+  hold: !input hold
+  rooms: !input rooms
+  from: !input from
+  until: !input until
+  battery: !input battery
+  floor: !input floor
+  night_on: !input night_on
+  started: !input started
+
+variables:
+  climate: !input climate
+  hold: !input hold
+  rooms: !input rooms
+  from: !input from
+  until: !input until
+  battery: !input battery
+  floor: !input floor
+  night_on: !input night_on
+  started: !input started
+  solar_started: !input solar_started
+  # The night can run past midnight.
+  night: >
+    {% set t, a, b = now().strftime('%H:%M:%S'), states(from), states(until) %}
+    {{ a <= t < b if a <= b else t >= a or t < b }}
+
+triggers:
+  - trigger: time
+    at: !input from
+    id: look
+  - trigger: time
+    at: !input until
+    id: look
+  # The night was moved, perhaps to begin or end before now. Not while still being set.
+  - trigger: state
+    entity_id: [!input from, !input until]
+    for: { seconds: 10 }
+    id: look
+  # Somebody turned the unit on.
+  - trigger: state
+    entity_id: !input climate
+    from: "off"
+    not_to: [unavailable, unknown]
+    for: { seconds: 5 }
+    id: look
+  # A battery with no reading counts as empty, but not at once.
+  - trigger: template
+    value_template: "{{ states(battery) | float(0) <= states(floor) | float(100) }}"
+    for: { minutes: 5 }
+    id: empty
+  # Whatever was missed, or was already so when this was switched on: every 5 minutes, but
+  # only if there is something to do.
+  - trigger: template
+    value_template: >
+      {% set t, a, b = now().strftime('%H:%M:%S'), states(from), states(until) %}
+      {% set night = a <= t < b if a <= b else t >= a or t < b %}
+      {% set hot = namespace(any=false) %}
+      {% for room in rooms if is_state(room.at_night, 'on') and
+           states(room.temperature | default('none.none')) | float(-999)
+             > states(room.limit | default('none.none')) | float(999) %}
+        {% set hot.any = true %}
+      {% endfor %}
+      {{ now().minute % 5 == 0 and (
+           night != is_state(night_on, 'on')
+           or (night and is_state(started, 'off')
+               and (states(climate) not in ['off', 'unavailable', 'unknown']
+                    or state_attr(climate, 'sensor_control') == 'standby'))
+           or (is_state(started, 'on')
+               and states(battery) | float(100) <= states(floor) | float(0))
+           or (night and hot.any and is_state(started, 'off') and is_state(hold, 'off')
+               and is_state(climate, 'off')
+               and state_attr(climate, 'sensor_control') != 'standby'
+               and states(battery) | float(0) >= states(floor) | float(100) + 5)) }}
+    id: look
+
+  # Off, but not only paused by sensor control: the unit is no longer ours.
+  - trigger: state
+    entity_id: !input climate
+    to: "off"
+    for: { seconds: 5 }
+    id: "off"
+  - trigger: state
+    entity_id: !input climate
+    attribute: sensor_control
+    from: standby
+    for: { seconds: 5 }
+    id: "off"
+
+actions:
+  # Lets Home Assistant announce this run first. Until version 0.5.2 the integration could
+  # otherwise take it for a person, and hold the unit off.
+  - delay: { seconds: 1 }
+  # Without the unit nothing can be done, and the next look tries again.
+  - condition: template
+    value_template: "{{ states(climate) not in ['unavailable', 'unknown'] }}"
+  # At night a unit that is on, or paused, runs for the night, whoever turned it on.
+  - if:
+      - condition: template
+        value_template: >
+          {{ night and is_state(started, 'off')
+             and (not is_state(climate, 'off')
+                  or state_attr(climate, 'sensor_control') == 'standby') }}
+    then:
+      - action: input_boolean.turn_on
+        target: { entity_id: !input started }
+      - if:
+          - condition: template
+            value_template: "{{ solar_started | length > 0 }}"
+        then:
+          - action: input_boolean.turn_off
+            target: { entity_id: "{{ solar_started }}" }
+  - choose:
+      - conditions:
+          - condition: trigger
+            id: "off"
+        sequence:
+          - if:
+              - condition: state
+                entity_id: !input climate
+                state: "off"
+              - condition: template
+                value_template: "{{ state_attr(climate, 'sensor_control') != 'standby' }}"
+            then:
+              - action: input_boolean.turn_off
+                target: { entity_id: !input started }
+
+      # The night begins. A hold from the day ends, but one from the night itself stays.
+      - conditions:
+          - condition: template
+            value_template: "{{ night and is_state(night_on, 'off') }}"
+        sequence:
+          - if:
+              - condition: state
+                entity_id: !input hold
+                state: "on"
+            then:
+              - action: switch.turn_off
+                target: { entity_id: !input hold }
+          - &set_zones
+            sequence:
+              - variables:
+                  key: "{{ 'at_night' if night else 'by_day' }}"
+              # Open first: with every zone shut the unit would turn off.
+              - variables:
+                  to_open: >
+                    {% set found = namespace(zones=[]) %}
+                    {% for room in rooms if is_state(room[key], 'on') and is_state(room.zone, 'off') %}
+                      {% set found.zones = found.zones + [room.zone] %}
+                    {% endfor %}
+                    {{ found.zones }}
+                  # Also what sensor control shut, or it would open that again.
+                  to_shut: >
+                    {% set found = namespace(zones=[]) %}
+                    {% for room in rooms if is_state(room[key], 'off') and
+                         (is_state(room.zone, 'on')
+                          or state_attr(room.zone, 'shut_by_sensor_control')) %}
+                      {% set found.zones = found.zones + [room.zone] %}
+                    {% endfor %}
+                    {{ found.zones }}
+              - if:
+                  - condition: template
+                    value_template: "{{ to_open | length > 0 }}"
+                then:
+                  - action: switch.turn_on
+                    target: { entity_id: "{{ to_open }}" }
+              - if:
+                  - condition: template
+                    value_template: "{{ to_shut | length > 0 }}"
+                then:
+                  - action: switch.turn_off
+                    target: { entity_id: "{{ to_shut }}" }
+          # Last, so that a command that failed is tried again.
+          - action: input_boolean.turn_on
+            target: { entity_id: !input night_on }
+
+      # The night is over.
+      - conditions:
+          - condition: template
+            value_template: "{{ not night and is_state(night_on, 'on') }}"
+        sequence:
+          - *set_zones
+          - if:
+              - condition: state
+                entity_id: !input started
+                state: "on"
+            then:
+              - action: climate.turn_off
+                target: { entity_id: !input climate }
+              - action: input_boolean.turn_off
+                target: { entity_id: !input started }
+          - action: input_boolean.turn_off
+            target: { entity_id: !input night_on }
+
+      # The battery has given enough. This also ends a pause, or it would start again.
+      - conditions:
+          - condition: state
+            entity_id: !input started
+            state: "on"
+          - condition: template
+            value_template: >
+              {{ states(battery) | float(0 if trigger.id == 'empty' else 100)
+                 <= states(floor) | float(100 if trigger.id == 'empty' else 0) }}
+        sequence:
+          - action: climate.turn_off
+            target: { entity_id: !input climate }
+          - action: input_boolean.turn_off
+            target: { entity_id: !input started }
+
+  # Start, if a room is too warm. A little above the limit, or it would soon stop again.
+  - condition: template
+    value_template: >
+      {% set hot = namespace(any=false) %}
+      {% for room in rooms if is_state(room.at_night, 'on') and
+           states(room.temperature | default('none.none')) | float(-999)
+             > states(room.limit | default('none.none')) | float(999) %}
+        {% set hot.any = true %}
+      {% endfor %}
+      {{ night and hot.any and trigger.id != 'off'
+         and is_state(started, 'off') and is_state(hold, 'off') and is_state(climate, 'off')
+         and state_attr(climate, 'sensor_control') != 'standby'
+         and states(battery) | float(0) >= states(floor) | float(100) + 5
+         and (now() - states[climate].last_changed).total_seconds() >= 600 }}
+  - action: climate.set_temperature
+    target: { entity_id: !input climate }
+    data:
+      hvac_mode: cool
+      temperature: !input temperature
+  - action: input_boolean.turn_on
+    target: { entity_id: !input started }
+  - action: climate.set_fan_mode
+    target: { entity_id: !input climate }
+    data: { fan_mode: !input fan }
+    continue_on_error: true
+  # Again, in case a unit that is off does not listen.
+  - *set_zones

@@ -13,7 +13,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
 from . import MelViewConfigEntry
-from .automations import is_automation
+from .automations import async_is_automation
 from .const import (
     FAN_AUTO,
     FAN_STAGES,
@@ -138,7 +138,7 @@ class MelViewClimate(MelViewEntity, ClimateEntity):
     async def async_turn_off(self) -> None:
         """Turn off."""
         await self.control.async_user_command(
-            {"PW": 0}, by_person=not is_automation(self.hass, self._context)
+            {"PW": 0}, by_person=not await async_is_automation(self.hass, self._context)
         )
 
     async def async_set_temperature(self, **kwargs: Any) -> None:
@@ -155,7 +155,8 @@ class MelViewClimate(MelViewEntity, ClimateEntity):
             commands["TS"] = temperature
         if commands:
             await self.control.async_user_command(
-                commands, by_person=not is_automation(self.hass, self._context)
+                commands,
+                by_person=not await async_is_automation(self.hass, self._context),
             )
 
     async def async_set_fan_mode(self, fan_mode: str) -> None:
